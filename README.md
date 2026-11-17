@@ -29,6 +29,160 @@
 
 ---
 
+## 当前状态与替代方案
+
+> 最后更新：2026-11-17。一句话结论：**MITM 通道被 Apple 从系统信任层封堵，已收到规则更新的设备没有无损修复方案**，只剩「提前拦住规则下发」「替换设备里的规则文件」「绕开网络层」三类办法，且各有硬前提。
+
+### 为什么「什么都没做」也会失效
+
+规则不随系统升级下发，走的是独立的后台资产通道：
+
+```mermaid
+flowchart LR
+    A["Apple PKITrustSupplementals<br/>（后台资产）"] --> B["mobileassetd<br/>静默下载"]
+    B --> C["trustd 重写<br/>pinningrules.sqlite3"]
+    C --> D["gs-loc 必须 Apple 签发证书"]
+    D --> E["用户 CA 被拒<br/>-67880"]
+```
+
+- 规则文件：`/private/var/protected/trustd/pinningrules.sqlite3`
+- 版本号在不同分支上叫法不一（131 / 1013 / 1014，以及 20 / 31 / 33 这套），社区口径也不统一：有人按「需低于 1014」判断（[#204](https://github.com/Yu9191/wloc/issues/204)），也有人报告版本 33 同样失效（[#192](https://github.com/Yu9191/wloc/issues/192)）。**别盯数字，以「这台设备的 `gs-loc` 还能不能被 MITM」为准。**
+
+### 影响范围（社区已反馈，与设备型号无关）
+
+| 系统版本 | 状态 |
+|----------|------|
+| iOS 15.4 / 16.4 / 16.6 / 16.7.14 | 失效 |
+| iOS 18.3.1 / 18.5 / 18.7.1 / 18.7.8 | 失效 |
+| iOS 26.0 – 26.6.2 | 失效 |
+| iOS 27 beta | 失效（另有 `locationd` 层同类限制） |
+
+### 如何判断是这个原因
+
+同一台设备、同一张 CA：普通域名能正常 MITM，只有 `gs-loc*` 在 **TLS 握手阶段**就被拒（脚本日志里根本看不到请求）——这就是证书固定规则，而不是证书没装好或模块没启用。
+
+### 上游 issue 索引
+
+一手信息在 [Yu9191/wloc/issues](https://github.com/Yu9191/wloc/issues)：
+
+| Issue | 内容 | 参考价值 |
+|-------|------|----------|
+| [#204](https://github.com/Yu9191/wloc/issues/204) | iOS 16.7.14 失效；称屏蔽域名「亲测可用」 | 最新数据点（11-17） |
+| [#200](https://github.com/Yu9191/wloc/issues/200) | iPadOS 26.6.1 被热更到 1014 | 确认后台静默下发 |
+| [#199](https://github.com/Yu9191/wloc/issues/199) | 越狱机替换旧 sqlite，重启后被改回 | 证明**只改文件不够**，还要拦住下发 |
+| [#198](https://github.com/Yu9191/wloc/issues/198) | 「版本 33 昨天还可以用今天就不行了」 | 典型体感，与版本无关 |
+| [#196](https://github.com/Yu9191/wloc/issues/196) | iOS 26.5 报证书无效 | 与本文档描述的现象一致 |
+| [#195](https://github.com/Yu9191/wloc/issues/195) | Reject 域名 + PKI 描述文件阻止资产更新 | 唯一有多日存活记录的方向，含副作用 |
+| [#193](https://github.com/Yu9191/wloc/issues/193) | 恢复出厂后维持 1013 | 已被作者关闭（`not_planned`），成功率不稳 |
+| [#192](https://github.com/Yu9191/wloc/issues/192) | iPhone 7P 版本 33 也不行 | 老系统同样中招 |
+| [#191](https://github.com/Yu9191/wloc/issues/191) | 18.7.1 与 26.5 同时失效 | 「前一秒 1012，下一秒 1014」 |
+| [#173](https://github.com/Yu9191/wloc/issues/173) | TrollStore 修改 `pinningrules.sqlite3` | **有现成工具**，但受 TrollStore 版本窗口限制 |
+| [#130](https://github.com/Yu9191/wloc/issues/130) | 规则库与 `-67880` 的调查 | 根因排查的起点 |
+| [#113](https://github.com/Yu9191/wloc/issues/113) | 网关侧 MITM 是否可行 | 实测不可行，附完整握手日志 |
+
+上游代码最后一次提交是 2026-11-07，只改 README，没有脚本层修复——维护者认为根因在 Apple 侧。
+
+### 三条替代路线
+
+| 路线 | 前提 | 效果 | 主要代价 |
+|------|------|------|----------|
+| **A. 拦住资产下发** | 抹机回到固件自带版本，或设备尚未更新 | 可继续用本项目 | 代理闪断一次即前功尽弃；相册消除等功能可能失效 |
+| **B. 替换规则文件** | TrollStore（iOS ≤ 16.6.1 或 17.0）或越狱 | 可继续用本项目 | 版本窗口极窄；系统可能重新写回 |
+| **C. USB 开发者通道** | 数据线 + 开发者模式 + 电脑 | 能改定位，**但带模拟标记** | 需插线；重启/拔线失效；可能被 App 识别 |
+
+三者互斥，按手头条件选。
+
+#### A. 拦住资产下发
+
+最小域名集合（来自 #193 / #195 / #204 的实测）：
+
+```
+HOST-SUFFIX,gdmf.apple.com,REJECT
+HOST-SUFFIX,gdmf-ados.apple.com,REJECT
+HOST-SUFFIX,updates-http.cdn-apple.com,REJECT
+```
+
+再加一份只含以下内容的配置描述文件做双保险：
+
+```xml
+<key>allowOTAPKIUpdates</key>
+<false/>
+```
+
+- `gdmf` 负责**检测更新**，`updates-http` 是下载渠道，两者都要拦；
+- 不要再加 `updates.cdn-apple.com`（App Store 无法下载）和 `mesu.apple.com`（钱包绑卡失败）；
+- **代理不能断**——有实例是「拦了域名 + 装描述文件，断开一会儿代理后立刻被热更到 1014」；
+- 会顺带挡掉 OTA（正是想要的效果），但可能影响天气 App 分钟级推送等其他 Apple 服务；
+- **验证状态**：同一用户在 11-10 至 11-17（约一周）维持可用（#195 / #204）。属于「值得一试」，不是「已证实稳定」，且必须从**尚未被更新的设备**（或抹机后）开始。
+
+#### B. 替换规则文件（TrollStore / 越狱）
+
+都是删掉 `pinningrules.sqlite3` 里 `gs-loc` 的两条规则，再重启让 `trustd` 重新加载：
+
+| 工具 | 说明 |
+|------|------|
+| [`spirit-n/WLOCRules`](https://github.com/spirit-n/WLOCRules) | 开源（C），检查 / 移除 / 恢复，带备份与事务；在 iOS 15.8 + 版本 33 上验证过 |
+| [`DKJone/OSPinOverload`](https://github.com/DKJone/OSPinOverload/releases) | 闭源 .tipa，流程更简单：安装 → 检查 → 启用定位兼容 → 重启 |
+
+`WLOCRules` 流程：检查（`Target rule: present`）→ 应用修改（备份到 `/private/var/root/wloc-pinning-v131.sqlite3`）→ 重启 → 再检查应为 `absent`。恢复时点「恢复规则」再重启。
+
+版本窗口（硬限制）：
+
+| 工具 | 支持范围 |
+|------|----------|
+| TrollStore | iOS 14.0 – 16.6.1、17.0 |
+| Dopamine | iOS 15.0 – 18.7.1；26.0 – 26.0.1（仅 A12/A13） |
+| palera1n | A8–A11（iPhone 6s ~ X），checkm8 硬件漏洞 |
+
+> 例：iOS 26.5 三条都不满足——没有 TrollStore、不在 Dopamine 列表内、也不是 A11 及更早机型。这类设备只能走 A 或 C。
+
+**安全提示：** 删掉证书固定等于允许任意 CA 对 `gs-loc.apple.com` 做中间人。这是方案的目的，也意味着其他软件或恶意证书同样能拦这两个域名。备份在 `/private/var/root/`，可随时恢复。
+
+#### C. USB 开发者定位通道
+
+手机开启「设置 → 隐私与安全性 → 开发者模式」并连接数据线，电脑上：
+
+```bash
+# iOS 17+ 必须先建隧道（另开窗口保持不关；Windows 需管理员权限）
+sudo python3 -m pymobiledevice3 remote tunneld
+
+# 设置位置（纬度在前）
+python3 -m pymobiledevice3 developer dvt simulate-location set -- 22.544577 113.94114
+
+# 恢复
+python3 -m pymobiledevice3 developer dvt simulate-location clear
+```
+
+这是 Xcode 定位模拟所用的同一套机制，坐标在设备内部注入，**完全不经过网络**，因此不涉及 `gs-loc` 的证书校验。
+
+**限制：**
+
+- 拔线 / 重启即失效；
+- iOS 17+ 的 RemoteXPC 隧道在 Windows 上需要额外网络驱动且要管理员权限，是最容易卡住的一步；
+- **会被识别**：iOS 15+ 的目标 App 可读取 `CLLocation.sourceInformation.isSimulatedBySoftware`（以及 `isProducedByAccessory`），Apple 文档明确建议 App 在非调试场景下据此拒绝该位置；此外还有开发者模式痕迹、坐标与 Wi-Fi/基站不一致、位置完全静止等启发式判断。
+
+即：这条路解决「能不能改」，不解决「会不会被发现」。
+
+### 仍在维护的开源工具（USB 通道）
+
+| 项目 | 最近提交 | Star | 平台 |
+|------|----------|------|------|
+| [`doronz88/pymobiledevice3`](https://github.com/doronz88/pymobiledevice3) | 2026-11-12 | 3031 | 全平台 CLI，生态基础 |
+| [`Schlaubischlump/LocationSimulator`](https://github.com/Schlaubischlump/LocationSimulator) | 2026-11-05 | 3178 | macOS GUI，地图选点 / 路线 |
+| [`cashwu/iphoneLocationMove`](https://github.com/cashwu/iphoneLocationMove) | 2026-11-05 | 63 | macOS GUI，A→B 步行路线 |
+| [`lvalen91/Location-Simulator`](https://github.com/lvalen91/Location-Simulator) | 2026-10-08 | 13 | macOS GUI |
+
+**Windows 侧目前没有成熟的开源 GUI**，只有命令行；macOS 上开箱可用。
+
+### 恢复真实定位
+
+- 用过 C：`simulate-location clear`，或直接拔线重启；
+- 用过 B：在工具里点「恢复规则」并重启；
+- 用过 A：解除域名拦截并删除描述文件，等资产自然更新；
+- 模块仍在但坐标已清空：脚本进入透传模式，不修改响应（见下方「取消虚拟定位」）。
+
+---
+
 ## 订阅地址
 
 **Surge:**

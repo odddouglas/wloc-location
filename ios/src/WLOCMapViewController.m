@@ -5,6 +5,7 @@
 #import "WLOCRootRunner.h"
 #import "WLOCSetupViewController.h"
 #import "WLOCStorage.h"
+#import "WLOCWidgetSync.h"
 #include "coords.h"
 #include "localization.h"
 #include <math.h>
@@ -111,6 +112,9 @@ static BOOL wloc_contains_cjk(NSString *text) {
 @property(nonatomic, strong, nullable) MKPointAnnotation *activePinAnnotation;
 @property(nonatomic, strong) CLLocationManager *locationManager;
 @property(nonatomic, strong, nullable) CLLocation *realUserLocation;
+@property(nonatomic, strong, nullable) CLLocation *lastWidgetRealGeoLocation;
+@property(nonatomic, copy, nullable) NSString *lastWidgetRealTitle;
+@property(nonatomic, copy, nullable) NSString *lastWidgetRealAddress;
 @property(nonatomic, strong) CLGeocoder *geocoder;
 
 /* Top floating search pill + dropdown */
@@ -1408,6 +1412,83 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
 #pragma mark - Actions
 
+- (void)syncWidgetSnapshot {
+    WLOCActiveLocation *active = WLOCBridgeClient.shared.lastActive;
+    if (active) {
+        CLLocationCoordinate2D wgs = CLLocationCoordinate2DMake(active.latitude, active.longitude);
+        CLLocationCoordinate2D display = [self displayCoordinateForWGS:wgs];
+        BOOL matchSelected = self.hasSelection &&
+            fabs(active.latitude - self.selectedWGS.latitude) < 1e-4 &&
+            fabs(active.longitude - self.selectedWGS.longitude) < 1e-4;
+        NSString *title = matchSelected ? self.selectedName : nil;
+        NSString *address = matchSelected ? self.selectedAddress : nil;
+        if (!title.length) {
+            for (WLOCFavorite *item in [WLOCStorage.shared.favorites arrayByAddingObjectsFromArray:WLOCStorage.shared.recents]) {
+                if (fabs(item.latitude - active.latitude) < 1e-4 &&
+                    fabs(item.longitude - active.longitude) < 1e-4) {
+                    title = item.name;
+                    break;
+                }
+            }
+        }
+        [WLOCWidgetSync updateWithSpoofing:YES
+                                     title:title
+                                   address:address
+                              displayCoord:display
+                                  wgsCoord:wgs];
+        return;
+    }
+
+    if (self.realUserLocation) {
+        CLLocationCoordinate2D realWGS = self.realUserLocation.coordinate;
+        CLLocationCoordinate2D display = [self displayCoordinateForWGS:realWGS];
+        [WLOCWidgetSync updateWithSpoofing:NO
+                                     title:(self.lastWidgetRealTitle ?: ml("Real GPS", "真实位置"))
+                                   address:(self.lastWidgetRealAddress ?: ml("Pass-through · Real GPS", "透传模式 · 真实定位"))
+                              displayCoord:display
+                                  wgsCoord:realWGS];
+
+        BOOL needGeo = !self.lastWidgetRealGeoLocation ||
+            [self.realUserLocation distanceFromLocation:self.lastWidgetRealGeoLocation] > 200.0;
+        if (needGeo) {
+            self.lastWidgetRealGeoLocation = self.realUserLocation;
+            CLGeocoder *realGeo = [CLGeocoder new];
+            __weak typeof(self) weakSelf = self;
+            [realGeo reverseGeocodeLocation:self.realUserLocation completionHandler:^(NSArray<CLPlacemark *> *placemarks, NSError *error) {
+                if (error || !placemarks.firstObject) return;
+                CLPlacemark *pm = placemarks.firstObject;
+                NSMutableArray<NSString *> *parts = [NSMutableArray array];
+                if (pm.locality) [parts addObject:pm.locality];
+                if (pm.subLocality) [parts addObject:pm.subLocality];
+                if (pm.thoroughfare) [parts addObject:pm.thoroughfare];
+                NSString *addr = [parts componentsJoinedByString:@" "];
+                NSString *title = pm.name ?: pm.locality ?: ml("Real GPS", "真实位置");
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    __strong typeof(weakSelf) s = weakSelf;
+                    if (!s) return;
+                    s.lastWidgetRealTitle = title;
+                    if (addr.length > 0) s.lastWidgetRealAddress = addr;
+                    if (!WLOCBridgeClient.shared.lastActive && s.realUserLocation) {
+                        CLLocationCoordinate2D rw = s.realUserLocation.coordinate;
+                        [WLOCWidgetSync updateWithSpoofing:NO
+                                                     title:title
+                                                   address:s.lastWidgetRealAddress
+                                              displayCoord:[s displayCoordinateForWGS:rw]
+                                                  wgsCoord:rw];
+                    }
+                });
+            }];
+        }
+        return;
+    }
+
+    [WLOCWidgetSync updateWithSpoofing:NO
+                                 title:ml("Real GPS", "真实位置")
+                               address:ml("Pass-through · Open wloc to refresh", "透传模式 · 打开 wloc 刷新")
+                          displayCoord:kCLLocationCoordinate2DInvalid
+                              wgsCoord:CLLocationCoordinate2DMake(0, 0)];
+}
+
 - (void)refreshActiveLocation {
     [self setBridgeState:WLOCBridgeStateChecking message:ml("Checking Shadowrocket bridge…", "正在检测小火箭桥接…")];
     __weak typeof(self) weakSelf = self;
@@ -1446,6 +1527,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         } else {
             [s setBridgeState:WLOCBridgeStateReady message:ml("Bridge OK · Pass-through (real GPS)", "桥接正常 · 透传真实定位")];
         }
+        [s syncWidgetSnapshot];
         if (wasAwaitingReturn) {
             if ([WLOCPiPGuideManager.shared isActive]) {
                 [WLOCPiPGuideManager.shared stopGuide];
@@ -1485,6 +1567,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
             NSString *msg = [NSString stringWithFormat:ml("Active: %.6f, %.6f", "已生效：%.6f, %.6f"),
                              s.selectedWGS.latitude, s.selectedWGS.longitude];
             [s setBridgeState:WLOCBridgeStateActive message:msg];
+            [s syncWidgetSnapshot];
             if (WLOCStorage.shared.autoShowPiPOnApply) {
                 [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeApply
                                                     targetName:s.selectedName
@@ -1516,6 +1599,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
             s.stopButton.enabled = YES;
             if (success) {
                 [s setBridgeState:WLOCBridgeStateReady message:ml("Bridge OK · Pass-through (real GPS)", "桥接正常 · 透传真实定位")];
+                [s syncWidgetSnapshot];
                 if (WLOCStorage.shared.autoShowPiPOnApply) {
                     [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeRestore
                                                         targetName:nil
@@ -2169,6 +2253,9 @@ static BOOL wloc_contains_cjk(NSString *text) {
     } else {
         [self updateLocatePane];
     }
+    if (!WLOCBridgeClient.shared.lastActive) {
+        [self syncWidgetSnapshot];
+    }
 }
 
 - (void)locationManager:(CLLocationManager *)manager didFailWithError:(NSError *)error {
@@ -2315,6 +2402,7 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
                 [s selectCoordinate:CLLocationCoordinate2DMake(fav.latitude, fav.longitude) name:fav.name address:nil];
                 [s updateFavoriteItems];
                 [s setBridgeState:WLOCBridgeStateActive message:[NSString stringWithFormat:ml("Active: %.6f, %.6f", "已生效：%.6f, %.6f"), fav.latitude, fav.longitude]];
+                [s syncWidgetSnapshot];
                 [s showToast:ml("Applied spot", "已切换到该位置")];
             } else {
                 [s showAlert:ml("Save Failed", "写入失败") message:err ?: @""];

@@ -10,6 +10,10 @@
     <key>com.apple.frontboard.shutdown</key><true/>
     <key>com.apple.springboard.opensensitiveurl</key><true/>
     <key>com.apple.springboard.launchapplications</key><true/>
+    <key>com.apple.security.application-groups</key>
+    <array>
+        <string>group.com.odddouglas.wloc</string>
+    </array>
     <key>com.apple.security.exception.iokit-user-client-class</key>
     <array>
         <string>AGXDeviceUserClient</string>

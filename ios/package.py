@@ -28,7 +28,7 @@ def verify_macho(binary):
         if command == 0x1d:
             signature = struct.unpack_from('<II', binary, offset + 8)
         offset += length
-    require(platform == (2, 0x000f0000), 'Expected an iOS executable with deployment target 15.0')
+    require(platform == (2, 0x000f0000), f'Expected an iOS executable with deployment target 15.0, got {platform}')
     require(signature and signature[1] and sum(signature) <= len(binary), 'Code signature missing or invalid')
     return binary[signature[0]:sum(signature)]
 
@@ -61,25 +61,43 @@ def build_package(ldid):
     app = root / 'package/Payload/wloc.app'
     executable = app / 'wloc'
     helper = app / 'wloc-helper'
+    widget_dir = app / 'PlugIns/wlocWidget.appex'
+    widget_bin = widget_dir / 'wlocWidget'
+    widget_info_path = widget_dir / 'Info.plist'
+
     entitlements = root / 'entitlements.plist'
     helper_entitlements = root / 'entitlements-helper.plist'
+    widget_entitlements = root / 'entitlements-widget.plist'
+
     info = (app / 'Info.plist').read_bytes()
     manifest = plistlib.loads(info)
     require(manifest['CFBundleExecutable'] == executable.name and manifest['MinimumOSVersion'] == '15.0',
             'Unexpected app bundle metadata')
     require(helper.is_file(), 'Missing wloc-helper binary')
 
-    app_binary = sign_and_verify(ldid, executable, entitlements)
+    # Sign inside-out: extension -> helper -> main app
+    entries = []
+    has_widget = widget_bin.is_file() and widget_info_path.is_file()
+    if has_widget:
+        widget_info = widget_info_path.read_bytes()
+        widget_manifest = plistlib.loads(widget_info)
+        require(widget_manifest['CFBundleShortVersionString'] == manifest['CFBundleShortVersionString'],
+                'Widget version must match main app version')
+        widget_signed = sign_and_verify(ldid, widget_bin, widget_entitlements)
+        entries.append(('PlugIns/wlocWidget.appex/wlocWidget', widget_signed, 0o100755))
+        entries.append(('PlugIns/wlocWidget.appex/Info.plist', widget_info, 0o100644))
+
     helper_binary = sign_and_verify(ldid, helper, helper_entitlements)
+    app_binary = sign_and_verify(ldid, executable, entitlements)
 
     prefix = 'Payload/wloc.app/'
-    entries = [
+    entries.extend([
         ('wloc', app_binary, 0o100755),
         ('wloc-helper', helper_binary, 0o100755),
         ('Info.plist', info, 0o100644),
         ('AppIcon60x60@2x.png', (app / 'AppIcon60x60@2x.png').read_bytes(), 0o100644),
         ('AppIcon60x60@3x.png', (app / 'AppIcon60x60@3x.png').read_bytes(), 0o100644),
-    ]
+    ])
     for language in ('en', 'zh-Hans'):
         resource = f'{language}.lproj/InfoPlist.strings'
         entries.append((resource, (app / resource).read_bytes(), 0o100644))
@@ -100,7 +118,10 @@ def build_package(ldid):
                 'Package executable permissions are missing for wloc')
         require(archive.getinfo(prefix + 'wloc-helper').external_attr >> 16 == 0o100755,
                 'Package executable permissions are missing for wloc-helper')
-    return output.getvalue()
+        if has_widget:
+            require(archive.getinfo(prefix + 'PlugIns/wlocWidget.appex/wlocWidget').external_attr >> 16 == 0o100755,
+                    'Package executable permissions are missing for wlocWidget')
+    return output.getvalue(), has_widget
 
 
 def main():
@@ -113,7 +134,7 @@ def main():
     if not ldid:
         parser.error('ldid not found. Pass --ldid or set WLOC_LDID.')
     try:
-        package = build_package(str(Path(ldid).resolve()))
+        package, has_widget = build_package(str(Path(ldid).resolve()))
         digest = sha256(package).hexdigest()
         for dest in args.destinations:
             resolved = dest.resolve()
@@ -123,7 +144,8 @@ def main():
             print(f'{resolved}  SHA-256={digest}')
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Packaging failed: {error}\n')
-    print('Verified arm64 iOS 15.0 app + root helper, XML/DER entitlements and IPA contents')
+    label = 'app + root helper + WidgetKit extension' if has_widget else 'app + root helper'
+    print(f'Verified arm64 iOS 15.0 {label}, XML/DER entitlements and IPA contents')
 
 
 if __name__ == '__main__':

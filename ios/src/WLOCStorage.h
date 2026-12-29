@@ -1,0 +1,38 @@
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+@interface WLOCFavorite : NSObject
+@property(nonatomic, copy) NSString *identifier;
+@property(nonatomic, copy) NSString *name;
+@property(nonatomic) double latitude;
+@property(nonatomic) double longitude;
+@property(nonatomic) NSInteger accuracy;
+@property(nonatomic) NSInteger randomRadius;
+@property(nonatomic) NSTimeInterval createdAt;
+
+- (NSDictionary *)toDictionary;
++ (nullable instancetype)fromDictionary:(NSDictionary *)dict;
+@end
+
+@interface WLOCStorage : NSObject
++ (instancetype)shared;
+
+@property(nonatomic) BOOL autoConvertChinaMapTap;
+@property(nonatomic) NSInteger lastAccuracy;
+@property(nonatomic) NSInteger lastRandomRadius;
+@property(nonatomic) NSInteger mapLayerIndex;
+
+- (NSArray<WLOCFavorite *> *)favorites;
+- (BOOL)isFavoritedAtLatitude:(double)latitude longitude:(double)longitude;
+- (void)removeFavoriteAtLatitude:(double)latitude longitude:(double)longitude;
+- (void)addFavoriteWithName:(NSString *)name
+                   latitude:(double)latitude
+                  longitude:(double)longitude
+                   accuracy:(NSInteger)accuracy
+               randomRadius:(NSInteger)randomRadius;
+- (void)deleteFavoriteAtIndex:(NSUInteger)index;
+- (void)clearFavorites;
+@end
+
+NS_ASSUME_NONNULL_END

@@ -1,0 +1,177 @@
+#import "WLOCStorage.h"
+#include <math.h>
+
+static NSString *const kFavoritesKey = @"wloc_favorites_v1";
+static NSString *const kAutoConvertKey = @"wloc_auto_convert_china_map_tap";
+static NSString *const kLastAccuracyKey = @"wloc_last_accuracy";
+static NSString *const kLastRadiusKey = @"wloc_last_random_radius";
+static NSString *const kMapLayerKey = @"wloc_map_layer_index";
+
+@implementation WLOCFavorite
+
+- (NSDictionary *)toDictionary {
+    return @{
+        @"id": self.identifier ?: NSUUID.UUID.UUIDString,
+        @"name": self.name ?: @"",
+        @"lat": @(self.latitude),
+        @"lon": @(self.longitude),
+        @"acc": @(self.accuracy),
+        @"radius": @(self.randomRadius),
+        @"createdAt": @(self.createdAt)
+    };
+}
+
++ (nullable instancetype)fromDictionary:(NSDictionary *)dict {
+    if (![dict isKindOfClass:NSDictionary.class]) return nil;
+    NSNumber *lat = dict[@"lat"];
+    NSNumber *lon = dict[@"lon"];
+    if (![lat isKindOfClass:NSNumber.class] || ![lon isKindOfClass:NSNumber.class]) return nil;
+    WLOCFavorite *fav = [WLOCFavorite new];
+    fav.identifier = [dict[@"id"] isKindOfClass:NSString.class] ? dict[@"id"] : NSUUID.UUID.UUIDString;
+    fav.name = [dict[@"name"] isKindOfClass:NSString.class] ? dict[@"name"] : @"";
+    fav.latitude = lat.doubleValue;
+    fav.longitude = lon.doubleValue;
+    fav.accuracy = [dict[@"acc"] isKindOfClass:NSNumber.class] ? [dict[@"acc"] integerValue] : 25;
+    fav.randomRadius = [dict[@"radius"] isKindOfClass:NSNumber.class] ? [dict[@"radius"] integerValue] : 0;
+    fav.createdAt = [dict[@"createdAt"] isKindOfClass:NSNumber.class] ? [dict[@"createdAt"] doubleValue] : 0;
+    return fav;
+}
+
+@end
+
+@implementation WLOCStorage
+
++ (instancetype)shared {
+    static WLOCStorage *instance;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [WLOCStorage new];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{
+            kAutoConvertKey: @YES,
+            kLastAccuracyKey: @25,
+            kLastRadiusKey: @0,
+            kMapLayerKey: @0
+        }];
+    }
+    return self;
+}
+
+- (BOOL)autoConvertChinaMapTap {
+    return [NSUserDefaults.standardUserDefaults boolForKey:kAutoConvertKey];
+}
+
+- (void)setAutoConvertChinaMapTap:(BOOL)autoConvertChinaMapTap {
+    [NSUserDefaults.standardUserDefaults setBool:autoConvertChinaMapTap forKey:kAutoConvertKey];
+}
+
+- (NSInteger)lastAccuracy {
+    NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:kLastAccuracyKey];
+    return v > 0 ? v : 25;
+}
+
+- (void)setLastAccuracy:(NSInteger)lastAccuracy {
+    NSInteger clamped = MAX(1, MIN(5000, lastAccuracy));
+    [NSUserDefaults.standardUserDefaults setInteger:clamped forKey:kLastAccuracyKey];
+}
+
+- (NSInteger)lastRandomRadius {
+    NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:kLastRadiusKey];
+    return MAX(0, v);
+}
+
+- (void)setLastRandomRadius:(NSInteger)lastRandomRadius {
+    NSInteger clamped = MAX(0, MIN(5000, lastRandomRadius));
+    [NSUserDefaults.standardUserDefaults setInteger:clamped forKey:kLastRadiusKey];
+}
+
+- (NSInteger)mapLayerIndex {
+    NSInteger v = [NSUserDefaults.standardUserDefaults integerForKey:kMapLayerKey];
+    return (v >= 0 && v <= 4) ? v : 0;
+}
+
+- (void)setMapLayerIndex:(NSInteger)mapLayerIndex {
+    NSInteger clamped = MAX(0, MIN(4, mapLayerIndex));
+    [NSUserDefaults.standardUserDefaults setInteger:clamped forKey:kMapLayerKey];
+}
+
+- (NSArray<WLOCFavorite *> *)favorites {
+    NSArray *raw = [NSUserDefaults.standardUserDefaults arrayForKey:kFavoritesKey];
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<WLOCFavorite *> *result = [NSMutableArray arrayWithCapacity:raw.count];
+    for (id item in raw) {
+        WLOCFavorite *fav = [WLOCFavorite fromDictionary:item];
+        if (fav) [result addObject:fav];
+    }
+    return result;
+}
+
+- (void)saveFavoritesList:(NSArray<WLOCFavorite *> *)list {
+    NSMutableArray<NSDictionary *> *raw = [NSMutableArray arrayWithCapacity:list.count];
+    for (WLOCFavorite *fav in list) {
+        [raw addObject:[fav toDictionary]];
+    }
+    [NSUserDefaults.standardUserDefaults setObject:raw forKey:kFavoritesKey];
+}
+
+- (BOOL)isFavoritedAtLatitude:(double)latitude longitude:(double)longitude {
+    for (WLOCFavorite *fav in self.favorites) {
+        if (fabs(fav.latitude - latitude) < 1e-4 && fabs(fav.longitude - longitude) < 1e-4) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (void)removeFavoriteAtLatitude:(double)latitude longitude:(double)longitude {
+    NSMutableArray<WLOCFavorite *> *list = [self.favorites mutableCopy];
+    BOOL changed = NO;
+    for (NSInteger i = (NSInteger)list.count - 1; i >= 0; i--) {
+        WLOCFavorite *fav = list[(NSUInteger)i];
+        if (fabs(fav.latitude - latitude) < 1e-4 && fabs(fav.longitude - longitude) < 1e-4) {
+            [list removeObjectAtIndex:(NSUInteger)i];
+            changed = YES;
+        }
+    }
+    if (changed) [self saveFavoritesList:list];
+}
+
+- (void)addFavoriteWithName:(NSString *)name
+                   latitude:(double)latitude
+                  longitude:(double)longitude
+                   accuracy:(NSInteger)accuracy
+               randomRadius:(NSInteger)randomRadius {
+    NSMutableArray<WLOCFavorite *> *list = [self.favorites mutableCopy];
+    WLOCFavorite *fav = [WLOCFavorite new];
+    fav.identifier = NSUUID.UUID.UUIDString;
+    NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length > 30) trimmed = [trimmed substringToIndex:30];
+    fav.name = trimmed.length > 0 ? trimmed : [NSString stringWithFormat:@"%.4f, %.4f", latitude, longitude];
+    fav.latitude = latitude;
+    fav.longitude = longitude;
+    fav.accuracy = MAX(1, accuracy);
+    fav.randomRadius = MAX(0, randomRadius);
+    fav.createdAt = NSDate.date.timeIntervalSince1970;
+    [list insertObject:fav atIndex:0];
+    [self saveFavoritesList:list];
+}
+
+- (void)deleteFavoriteAtIndex:(NSUInteger)index {
+    NSMutableArray<WLOCFavorite *> *list = [self.favorites mutableCopy];
+    if (index < list.count) {
+        [list removeObjectAtIndex:index];
+        [self saveFavoritesList:list];
+    }
+}
+
+- (void)clearFavorites {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kFavoritesKey];
+}
+
+@end

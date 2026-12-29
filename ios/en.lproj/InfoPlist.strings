@@ -1,0 +1,2 @@
+"CFBundleDisplayName" = "wloc";
+"NSLocationWhenInUseUsageDescription" = "Used to center the map near your current location.";

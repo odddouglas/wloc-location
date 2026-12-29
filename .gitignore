@@ -8,3 +8,11 @@ node_modules/
 /package.json
 /package-lock.json
 /rollup.config.js
+/install/
+/ios/package/
+/ios/dist/
+*.ipa
+*.tipa
+*.exe
+__pycache__/
+*.pyc

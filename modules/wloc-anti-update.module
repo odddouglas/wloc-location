@@ -1,0 +1,11 @@
+#!name=WLOC 阻止信任资产热更
+#!desc=拦截 Apple PKITrustSupplementals 后台资产下发，防止 trustd 重写 gs-loc 证书固定规则 (Shadowrocket)
+#!author=odddouglas
+#!homepage=https://github.com/odddouglas/wloc-location
+#!icon=https://raw.githubusercontent.com/odddouglas/wloc-location/refs/heads/main/wloc.jpg
+#!category=Tools
+
+[Rule]
+DOMAIN-SUFFIX,gdmf.apple.com,REJECT
+DOMAIN-SUFFIX,gdmf-ados.apple.com,REJECT
+DOMAIN-SUFFIX,updates-http.cdn-apple.com,REJECT

@@ -1,0 +1,145 @@
+name: Build wloc iOS App
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  worker-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: worker/package-lock.json
+      - name: Run worker unit tests
+        run: cd worker && npm ci && npm test
+
+  build-ios:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      artifact: ${{ steps.version.outputs.artifact }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Read app version and validate release tag
+        id: version
+        run: |
+          python3 - <<'PY'
+          import os
+          import plistlib
+          import re
+          from pathlib import Path
+
+          version = plistlib.loads(Path('ios/Info.plist').read_bytes())['CFBundleShortVersionString']
+          if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+              raise SystemExit('App version must have the form X.Y.Z')
+          if os.environ['GITHUB_REF_TYPE'] == 'tag' and os.environ['GITHUB_REF_NAME'] != f'v{version}':
+              raise SystemExit('Release tag must match the version in ios/Info.plist')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'artifact=wloc-v{version}\n')
+              output.write(f'ipa=wloc-v{version}.ipa\n')
+              output.write(f'tipa=wloc-v{version}.tipa\n')
+          with open(os.environ['GITHUB_ENV'], 'a') as environment:
+              environment.write(f'WLOC_SDK={os.environ["RUNNER_TEMP"]}/ios-sdks/iPhoneOS15.6.sdk\n')
+              environment.write(f'WLOC_LDID={os.environ["RUNNER_TEMP"]}/ldid\n')
+          PY
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 gcc libsqlite3-dev
+
+      - name: Download pinned iOS SDK
+        run: |
+          git init "$RUNNER_TEMP/ios-sdks"
+          git -C "$RUNNER_TEMP/ios-sdks" remote add origin https://github.com/theos/sdks.git
+          git -C "$RUNNER_TEMP/ios-sdks" config core.autocrlf false
+          git -C "$RUNNER_TEMP/ios-sdks" config core.symlinks true
+          git -C "$RUNNER_TEMP/ios-sdks" sparse-checkout set iPhoneOS15.6.sdk
+          git -C "$RUNNER_TEMP/ios-sdks" fetch --depth=1 --filter=blob:none origin 0222fd5413cf4b9af096f37b4621afa2688572f7
+          git -C "$RUNNER_TEMP/ios-sdks" checkout --detach FETCH_HEAD
+
+      - name: Download and verify ldid
+        run: |
+          curl --fail --location --retry 3 \
+            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_linux_x86_64 \
+            --output "$WLOC_LDID"
+          echo "d7d8c8b06ec913b2778e3e2e0306b5383e83fafe994a3f8acf25f4a525e2a9e9  $WLOC_LDID" | sha256sum --check
+          chmod +x "$WLOC_LDID"
+
+      - name: Run C unit tests (coords & rules)
+        run: |
+          python3 ios/tests/test_coords.py
+          sudo python3 ios/tests/test_rules.py
+
+      - name: Build and package wloc IPA & TIPA
+        env:
+          IPA_NAME: ${{ steps.version.outputs.ipa }}
+          TIPA_NAME: ${{ steps.version.outputs.tipa }}
+        run: |
+          bash ios/build.sh
+          mkdir -p ios/dist
+          python3 ios/package.py "ios/dist/$IPA_NAME" "ios/dist/$TIPA_NAME"
+          (cd ios/dist && sha256sum "$IPA_NAME" "$TIPA_NAME" > SHA256SUMS)
+
+      - name: Upload installation packages and checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.artifact }}
+          path: |
+            ios/dist/*.ipa
+            ios/dist/*.tipa
+            ios/dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build-ios
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download verified build
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-ios.outputs.artifact }}
+          path: ios/dist
+
+      - name: Create or update release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          (cd ios/dist && sha256sum --check SHA256SUMS)
+          if draft=$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft); then
+            if [[ "$draft" != true ]]; then
+              echo "::notice::Release $GITHUB_REF_NAME is already published."
+              exit 0
+            fi
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
+              --title "wloc $GITHUB_REF_NAME" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" ios/dist/*.ipa ios/dist/*.tipa ios/dist/SHA256SUMS --clobber

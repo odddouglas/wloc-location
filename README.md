@@ -6,6 +6,20 @@
 
 修改 Apple 网络定位服务 (WiFi/基站) 返回的坐标，实现 iOS 网络定位虚拟定位。打开在线选点页面选位置即可生效，无需手动填经纬度。
 
+> ✅ **2026-12-29 新增：`wloc` 原生巨魔伴侣 App（已实机验证 iPhone 13 mini / iOS 16.6.1）**
+>
+> 本仓库现已在 [`ios/`](ios/) 下重构出原生 TrollStore 伴侣 App **`wloc`**，与 **Shadowrocket（小火箭）** 配合使用（无需重写 VPN/MITM，永久免签）：
+>
+> - **实机验证通过（iPhone 13 mini · iOS 16.6.1 · TrollStore）**：`trustd` 路径/存储权限正常、helper `uid=0`、`Live DB open(O_RDWR): OK`、`journal_mode=delete`、`content=131; schema=3`、`Target rule: present`。
+> - **核心功能（复刻 `iReloc` 全屏毛玻璃卡片交互，底层对接小火箭 WLOC）**：
+>   - **全屏地图首页**：Apple 标准/卫星/混合 + OSM/Esri 纯 WGS-84 全球图层切换；大陆点选自动 GCJ-02 ↔ WGS-84 双向纠偏（港澳台与海外零偏移）；自定义蓝色圆形标记点与 `CLGeocoder` 反向地址解析；距真实位置测距（>15 km 橙色提醒）。
+>   - **顶部悬浮组件**：毛玻璃搜索栏（地名联想下拉、粘贴苹果/高德/百度/Google 地图链接及短链展开、手动输入坐标）、左上实时连接状态胶囊（`已生效` / `就绪` / `未连接`）、右上 3 键悬浮工具条（设置 / 图层 / 定位）。
+>   - **底部悬浮卡片**：`定位 / 收藏 / 小火箭` 三段切换；精简信息胶囊（精度/扰动参数弹窗编辑、点击复制坐标）；大圆角胶囊主按钮（`开始定位` / `更新定位`）、生效后显示 `停止并恢复` 与一键跳系统 `定位服务` 刷新按钮。
+>   - **配置与诊断弹窗**：内置 `trustd` `pinningrules.sqlite3` 检查/备份移除/恢复 + 一键测试小火箭桥接 + 复制 `wloc.module`、`wloc-anti-update.module` 及 3 条防热更 `REJECT` 规则。
+> - **配套防热更模块**：[`modules/wloc-anti-update.module`](modules/wloc-anti-update.module)
+> - **免 Mac 自动打包**：推送代码到 GitHub 后，[`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) 会在 Ubuntu 24.04 上自动跑单元测试、交叉编译、`ldid` 签名（含 XML + DER entitlements），并在 Actions **Artifacts** 中产出 `wloc-v1.0.0.ipa` / `wloc-v1.0.0.tipa` 与 `SHA256SUMS`。
+> - **使用步骤**：① 用 TrollStore 安装 `wloc.ipa` → ② 在「配置」页移除 `trustd` 规则并**完整重启手机** → ③ 小火箭订阅 `wloc.module` 与 `wloc-anti-update.module` → ④ 开启 MITM 并信任小火箭 CA → ⑤ 回 `wloc` 选点生效。
+
 > ⚠️ **2026-11-04 更新：iOS 26 上也开始出现同样的情况，iOS 18 上也有反馈。**
 >
 > 2026-11-04 起，多位用户在 Issues 反馈，对 `gs-loc.apple.com` / `gs-loc-cn.apple.com` 的 MITM 拦截突然失效，提示「此服务器的证书无效」或「未受信任」：

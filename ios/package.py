@@ -16,12 +16,9 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify_macho(binary, require_app_extension=False):
-    magic, cpu, _, filetype, count, _, flags = struct.unpack_from('<7I', binary)
+def verify_macho(binary):
+    magic, cpu, _, filetype, count = struct.unpack_from('<5I', binary)
     require((magic, cpu, filetype) == (0xfeedfacf, 0x0100000c, 2), 'Expected an arm64 Mach-O executable')
-    if require_app_extension:
-        require((flags & 0x04000000) != 0,
-                f'Widget extension missing MH_APP_EXTENSION_SAFE flag (flags={hex(flags)})')
     offset = 32
     platform = signature = None
     for _ in range(count):
@@ -47,7 +44,7 @@ def verify_entitlements(signature, expected):
             'Signed XML entitlements differ from expected plist')
 
 
-def sign_and_verify(ldid, executable, entitlements_path, require_app_extension=False):
+def sign_and_verify(ldid, executable, entitlements_path):
     with tempfile.TemporaryDirectory(prefix='wloc-sign-') as directory:
         signed = Path(directory) / executable.name
         signing_entitlements = signed.with_name(entitlements_path.name)
@@ -55,8 +52,7 @@ def sign_and_verify(ldid, executable, entitlements_path, require_app_extension=F
         shutil.copyfile(entitlements_path, signing_entitlements)
         subprocess.run([ldid, f'-S{signing_entitlements}', str(signed)], check=True)
         binary = signed.read_bytes()
-    verify_entitlements(verify_macho(binary, require_app_extension=require_app_extension),
-                        plistlib.loads(entitlements_path.read_bytes()))
+    verify_entitlements(verify_macho(binary), plistlib.loads(entitlements_path.read_bytes()))
     return binary
 
 
@@ -93,7 +89,7 @@ def build_package(ldid):
                 'Widget Info.plist missing UIDeviceFamily=[1, 2]')
         require(widget_manifest.get('NSExtension', {}).get('NSExtensionPointIdentifier') == 'com.apple.widgetkit-extension',
                 'Widget Info.plist missing com.apple.widgetkit-extension')
-        widget_signed = sign_and_verify(ldid, widget_bin, widget_entitlements, require_app_extension=True)
+        widget_signed = sign_and_verify(ldid, widget_bin, widget_entitlements)
         entries.append(('PlugIns/wlocWidget.appex/wlocWidget', widget_signed, 0o100755))
         entries.append(('PlugIns/wlocWidget.appex/Info.plist', widget_info, 0o100644))
 

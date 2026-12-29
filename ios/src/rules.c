@@ -199,6 +199,7 @@ static int create_backup(void) {
         ok = step == SQLITE_DONE && finish == SQLITE_OK;
     }
     if (!ok && dst) sqlite_error(dst, wloc_text("SQLite backup", "备份数据库"), NULL);
+    if (ok) ok = execute(dst, "PRAGMA journal_mode=DELETE");
     if (dst) sqlite3_close(dst);
     if (src) sqlite3_close(src);
     if (ok && (fsync(fd) != 0 || link(path, WLOC_BACKUP_DB) != 0)) {

@@ -20,6 +20,7 @@ static NSString *sl(const char *en, const char *zh) {
 @property(nonatomic, strong, nullable) WLOCRuleDiagnosis *lastDiagnosis;
 @property(nonatomic, strong) UITextView *logView;
 @property(nonatomic, strong) UILabel *bridgeStatusLabel;
+@property(nonatomic) BOOL pendingFinalRuleRestore;
 @end
 
 @implementation WLOCSetupViewController
@@ -34,9 +35,21 @@ static NSString *sl(const char *en, const char *zh) {
                                  target:self
                                  action:@selector(dismissSheet)];
     }
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleFullRestoreReady:)
+                                               name:WLOCFullRestoreReadyForRuleNotification
+                                             object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleAppDidBecomeActiveForRestore)
+                                               name:UIApplicationDidBecomeActiveNotification
+                                             object:nil];
     [self buildUI];
     [self runRulesCommand:@"check" presentDecision:NO];
     [self testBridge];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (void)dismissSheet {
@@ -193,7 +206,23 @@ static NSString *sl(const char *en, const char *zh) {
 
     UIView *guideCard = [self makeCard:sl("Setup Checklist", "使用步骤") views:@[checklist]];
 
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[trustdCard, rocketCard, guideCard]];
+    /* 4. Bottom full restore to stock card (keeps wloc installed) */
+    UILabel *restoreDesc = [UILabel new];
+    restoreDesc.font = [UIFont systemFontOfSize:13];
+    restoreDesc.textColor = UIColor.secondaryLabelColor;
+    restoreDesc.numberOfLines = 0;
+    restoreDesc.text = sl(
+        "Guides you step-by-step with PiP to clear spoofed coordinates, remove the Shadowrocket CA profile, disable Apple WLOC & HTTPS Decryption, then auto-returns here to restore the 1014 rule & reboot. wloc stays installed.",
+        "通过画中画小窗逐步引导：清除虚拟坐标 → 删除 CA 描述文件 → 关闭 Apple WLOC 与 HTTPS 解密 → 自动返回这里恢复 1014 规则并重启（不会卸载 wloc）。");
+
+    UIButton *fullRestoreBtn = [self tintedBtn:sl("Guided Restore to Stock (PiP)", "一键恢复原样（小窗指引）")
+                                         color:UIColor.systemRedColor
+                                        action:@selector(startFullStockRestoreFlow)];
+
+    UIView *restoreCard = [self makeCard:sl("Restore to Stock (Keep wloc)", "恢复原厂配置（保留 wloc）")
+                                   views:@[restoreDesc, fullRestoreBtn]];
+
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[trustdCard, rocketCard, guideCard, restoreCard]];
     content.axis = UILayoutConstraintAxisVertical;
     content.spacing = 12;
     content.translatesAutoresizingMaskIntoConstraints = NO;
@@ -480,6 +509,96 @@ static NSString *sl(const char *en, const char *zh) {
 
 - (void)copyWLOCModule {
     [self copyText:kWLOCModuleURL title:sl("WLOC Module URL Copied", "已复制 WLOC 模块地址")];
+}
+
+#pragma mark - Guided Full Restore to Stock (Keep wloc)
+
+- (void)startFullStockRestoreFlow {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:sl("Restore to Stock (Keep wloc)?", "恢复原厂配置（保留 wloc）？")
+                                                                   message:sl(
+        "1) Clears any active spoofed location.\n"
+        "2) Opens PiP guide for VPN & Device Management (remove Shadowrocket CA) and Shadowrocket (disable Apple WLOC & HTTPS Decryption).\n"
+        "3) Auto-returns to wloc to restore the original 1014 rule & reboot.\n\n"
+        "wloc itself will NOT be uninstalled.",
+        "1）先自动清除当前生效的虚拟坐标。\n"
+        "2）弹出小窗依次跳转「VPN 与设备管理」（删 CA 描述文件）和 Shadowrocket（关 Apple WLOC 与解密）。\n"
+        "3）完成后自动返回 wloc，恢复原始 1014 规则并提示重启。\n\n"
+        "不会卸载 wloc。")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:sl("Start Guided Restore (PiP)", "开始恢复指引（小窗）")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        [WLOCBridgeClient.shared clearLocationWithCompletion:^(BOOL success, NSString *err) {
+            (void)success;
+            (void)err;
+        }];
+        [WLOCPiPGuideManager.shared startFullRestoreGuide];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:sl("Restore 1014 Rule Only", "仅恢复 1014 规则")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s runRulesCommand:@"restore" presentDecision:YES];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:sl("Cancel", "取消")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)handleFullRestoreReady:(NSNotification *)note {
+    (void)note;
+    self.pendingFinalRuleRestore = YES;
+    if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s presentPendingFinalRestoreIfNeeded];
+        });
+    }
+}
+
+- (void)handleAppDidBecomeActiveForRestore {
+    if (!self.pendingFinalRuleRestore) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s presentPendingFinalRestoreIfNeeded];
+    });
+}
+
+- (void)presentPendingFinalRestoreIfNeeded {
+    if (!self.pendingFinalRuleRestore || !self.view.window || self.presentedViewController) return;
+    self.pendingFinalRuleRestore = NO;
+
+    if (self.lastDiagnosis && self.lastDiagnosis.status == WLOCRuleStatusLocked) {
+        [self showAlert:sl("✓ Restored to Stock", "✓ 已全部恢复原样")
+                message:sl("CA profile & module steps are done, and the original 1014 rule is already present. wloc remains installed.",
+                           "CA 描述文件与模块已引导清理完毕，原始 1014 规则已在数据库中（wloc 已保留）。")];
+        return;
+    }
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:sl("Final Step: Restore 1014 Rule", "最后一步：恢复 1014 规则并重启")
+                                                                   message:sl("Shadowrocket CA and module steps are done. Restore the original trustd 1014 pinning rule from backup now and reboot to finish (wloc stays installed).",
+                                                                              "小火箭证书和模块已清理完毕。现在从备份恢复原始 1014 证书固定规则，并重启手机完成还原（wloc 会保留）。")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:sl("Restore Rule Now", "立即恢复规则")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s runRulesCommand:@"restore" presentDecision:YES];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:sl("Later", "稍后")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 @end

@@ -2,10 +2,13 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+extern NSNotificationName const WLOCFullRestoreReadyForRuleNotification;
+
 typedef NS_ENUM(NSInteger, WLOCPiPGuideMode) {
     WLOCPiPGuideModeApply = 0,
     WLOCPiPGuideModeRestore,
-    WLOCPiPGuideModeRocketSetup
+    WLOCPiPGuideModeRocketSetup,
+    WLOCPiPGuideModeFullRestore
 };
 
 @interface WLOCPiPGuideManager : NSObject
@@ -21,6 +24,7 @@ typedef NS_ENUM(NSInteger, WLOCPiPGuideMode) {
                 targetName:(nullable NSString *)targetName
       openLocationSettings:(BOOL)openSettings;
 - (void)startRocketSetupGuideAndOpenShadowrocket:(BOOL)openShadowrocket;
+- (void)startFullRestoreGuide;
 - (void)stopGuide;
 
 @end

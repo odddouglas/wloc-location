@@ -19,6 +19,8 @@ static const NSTimeInterval kReturnToAppDelaySec = 1.0;
 static const NSTimeInterval kDoneAutoStopSec = 2.8;
 static const NSInteger kStartRetryMaxTicks = 10;
 
+NSNotificationName const WLOCFullRestoreReadyForRuleNotification = @"WLOCFullRestoreReadyForRuleNotification";
+
 static void *kWLOCPiPPossibleContext = &kWLOCPiPPossibleContext;
 
 typedef NS_ENUM(NSInteger, WLOCRefreshPhase) {
@@ -300,6 +302,28 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
     [check stroke];
 }
 
+static void wloc_draw_remove_profile_anim(CGPoint center, NSUInteger tick, UIColor *accent) {
+    CGFloat pulse = (CGFloat)(tick % 4) / 3.0;
+    CGFloat ringR = 32.0 + pulse * 18.0;
+    UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(
+        center.x - ringR, center.y - ringR, ringR * 2.0, ringR * 2.0)];
+    [[accent colorWithAlphaComponent:(1.0 - pulse) * 0.6] setStroke];
+    ring.lineWidth = 3.0;
+    [ring stroke];
+
+    UIBezierPath *circle = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(
+        center.x - 32.0, center.y - 32.0, 64.0, 64.0)];
+    [[accent colorWithAlphaComponent:0.22] setFill];
+    [circle fill];
+    [accent setStroke];
+    circle.lineWidth = 2.5;
+    [circle stroke];
+
+    [UIColor.whiteColor setFill];
+    UIBezierPath *minus = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(center.x - 15.0, center.y - 3.5, 30.0, 7.0) cornerRadius:3.5];
+    [minus fill];
+}
+
 @interface WLOCSampleBufferView : UIView
 @property(nonatomic, readonly) AVSampleBufferDisplayLayer *displayLayer;
 @end
@@ -338,6 +362,7 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
 @property(nonatomic) BOOL locationPollInFlight;
 @property(nonatomic) BOOL probeInFlight;
 @property(nonatomic) BOOL setupCompleted;
+@property(nonatomic) BOOL fullRestoreCompleted;
 @property(nonatomic) BOOL autoJumpedToCertTrust;
 @property(nonatomic) BOOL earlyTurnOnWarning;
 @property(nonatomic) BOOL didScheduleReturn;
@@ -348,6 +373,7 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
 @property(nonatomic, copy, nullable) NSString *lastAudioError;
 @property(nonatomic) NSInteger startRetriesLeft;
 @property(nonatomic) NSInteger setupStepIndex;
+@property(nonatomic) NSInteger restoreStepIndex;
 @property(nonatomic) int64_t frameCounter;
 @property(nonatomic) CFAbsoluteTime pipStartedAt;
 @property(nonatomic) WLOCPiPGuideMode currentMode;
@@ -497,7 +523,8 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
         AVPictureInPictureController *controller =
             [[AVPictureInPictureController alloc] initWithContentSource:source];
         controller.delegate = self;
-        controller.requiresLinearPlayback = (self.currentMode != WLOCPiPGuideModeRocketSetup);
+        controller.requiresLinearPlayback = (self.currentMode == WLOCPiPGuideModeApply ||
+                                             self.currentMode == WLOCPiPGuideModeRestore);
         controller.canStartPictureInPictureAutomaticallyFromInline = YES;
         self.pipController = controller;
         [controller addObserver:self
@@ -518,6 +545,8 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
     self.startRequested = NO;
     self.probeInFlight = NO;
     self.setupCompleted = NO;
+    self.fullRestoreCompleted = NO;
+    self.restoreStepIndex = 0;
     self.autoJumpedToCertTrust = NO;
     self.earlyTurnOnWarning = NO;
     self.didScheduleReturn = NO;
@@ -571,6 +600,10 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
 }
 
 - (void)openPendingTargetApp {
+    if (self.currentMode == WLOCPiPGuideModeFullRestore) {
+        wloc_open_profile_install_settings();
+        return;
+    }
     if (self.openShadowrocketMode) {
         NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
         if ([UIApplication.sharedApplication canOpenURL:url]) {
@@ -769,6 +802,8 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
     [self.probeTimer invalidate];
     self.probeInFlight = NO;
     self.setupCompleted = NO;
+    self.fullRestoreCompleted = NO;
+    self.restoreStepIndex = 0;
     self.autoJumpedToCertTrust = NO;
     self.setupLiveFooter = pl("URL copied · Tap ▶⏸ / ⏩ to jump to next step",
                               "链接已复制 · 点小窗 ▶⏸ 或 ⏩ 自动跳到下一步");
@@ -862,9 +897,48 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
 
 #pragma mark - Guide Lifecycle
 
+- (void)startFullRestoreMonitors {
+    [self.safetyTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.safetyTimer = [NSTimer scheduledTimerWithTimeInterval:kSetupAutoStopSec
+                                                       repeats:NO
+                                                         block:^(NSTimer *timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s stopGuide];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.safetyTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)advanceFullRestoreStepAndJump {
+    if (self.currentMode != WLOCPiPGuideModeFullRestore || self.fullRestoreCompleted) return;
+    wloc_haptic_medium();
+    if (self.restoreStepIndex == 0) {
+        self.restoreStepIndex = 1;
+        [self enqueueCurrentFrame];
+        NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
+        if ([UIApplication.sharedApplication canOpenURL:url]) {
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        } else {
+            [self notifyStatus:pl("Shadowrocket not found — open it manually to disable WLOC",
+                                  "未检测到小火箭，请手动打开并关闭 Apple WLOC")];
+        }
+        return;
+    }
+    self.fullRestoreCompleted = YES;
+    [self enqueueCurrentFrame];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [NSNotificationCenter.defaultCenter postNotificationName:WLOCFullRestoreReadyForRuleNotification
+                                                          object:self];
+    });
+    [self scheduleReturnAndClose];
+}
+
 - (void)startModeMonitors {
     if (self.currentMode == WLOCPiPGuideModeRocketSetup) {
         [self startSetupMonitors];
+    } else if (self.currentMode == WLOCPiPGuideModeFullRestore) {
+        [self startFullRestoreMonitors];
     } else {
         [self startRefreshMonitors];
     }
@@ -918,7 +992,9 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
         self.currentMode = mode;
         self.currentTargetName = targetName ?: @"";
         self.setupStepIndex = 0;
+        self.restoreStepIndex = 0;
         self.setupCompleted = NO;
+        self.fullRestoreCompleted = NO;
         self.autoJumpedToCertTrust = NO;
         self.setupLiveFooter = pl("URL copied · Tap ▶⏸ / ⏩ to jump to next step",
                                   "链接已复制 · 点小窗 ▶⏸ 或 ⏩ 自动跳到下一步");
@@ -930,7 +1006,8 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
         self.openShadowrocketMode = openRocket;
         self.openedTargetOnce = NO;
         self.pipStartedAt = CFAbsoluteTimeGetCurrent();
-        self.pipController.requiresLinearPlayback = (mode != WLOCPiPGuideModeRocketSetup);
+        self.pipController.requiresLinearPlayback = (mode == WLOCPiPGuideModeApply ||
+                                                     mode == WLOCPiPGuideModeRestore);
         [self enqueueCurrentFrame];
         [self startAnimationTimer];
         [self startModeMonitors];
@@ -946,7 +1023,9 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
     self.currentMode = mode;
     self.currentTargetName = targetName ?: @"";
     self.setupStepIndex = 0;
+    self.restoreStepIndex = 0;
     self.setupCompleted = NO;
+    self.fullRestoreCompleted = NO;
     self.autoJumpedToCertTrust = NO;
     self.setupLiveFooter = pl("URL copied · Tap ▶⏸ / ⏩ to jump to next step",
                               "链接已复制 · 点小窗 ▶⏸ 或 ⏩ 自动跳到下一步");
@@ -1025,6 +1104,13 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
                      targetName:nil
                      openTarget:openShadowrocket
                openShadowrocket:YES];
+}
+
+- (void)startFullRestoreGuide {
+    [self startInternalWithMode:WLOCPiPGuideModeFullRestore
+                     targetName:nil
+                     openTarget:YES
+               openShadowrocket:NO];
 }
 
 - (void)stopGuide {
@@ -1261,6 +1347,95 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
     }];
 }
 
+- (void)drawFullRestoreCardInRect:(CGRect)rect {
+    if (self.fullRestoreCompleted) {
+        wloc_draw_gradient_bg(rect,
+                              [UIColor colorWithRed:0.05 green:0.24 blue:0.15 alpha:1.0],
+                              [UIColor colorWithRed:0.03 green:0.13 blue:0.09 alpha:1.0]);
+        UIColor *accent = [UIColor colorWithRed:0.18 green:0.86 blue:0.50 alpha:1.0];
+        [accent setFill];
+        UIRectFill(CGRectMake(0, 0, rect.size.width, 6));
+
+        wloc_draw_success_check(CGPointMake(456, 144), self.animTick, accent);
+
+        [pl("wloc · Restore to Stock", "wloc · 恢复原厂配置") drawInRect:CGRectMake(28, 36, 360, 28) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:21 weight:UIFontWeightBold],
+            NSForegroundColorAttributeName: accent
+        }];
+        [pl("✓ Cleaned!\nReturning to wloc", "✓ 已清理完成！\n正在返回 wloc") drawInRect:CGRectMake(28, 86, 356, 98) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:32 weight:UIFontWeightHeavy],
+            NSForegroundColorAttributeName: UIColor.whiteColor
+        }];
+        [pl("Final step: restore 1014 rule & reboot", "最后一步：恢复 1014 规则并重启") drawInRect:CGRectMake(28, 208, 360, 28) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:18.5 weight:UIFontWeightMedium],
+            NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.80]
+        }];
+        return;
+    }
+
+    wloc_draw_gradient_bg(rect,
+                          [UIColor colorWithRed:0.10 green:0.09 blue:0.14 alpha:1.0],
+                          [UIColor colorWithRed:0.05 green:0.05 blue:0.09 alpha:1.0]);
+
+    BOOL isStep1 = (self.restoreStepIndex == 0);
+    UIColor *accent = isStep1
+        ? [UIColor colorWithRed:1.00 green:0.36 blue:0.34 alpha:1.0]
+        : [UIColor colorWithRed:1.00 green:0.62 blue:0.20 alpha:1.0];
+    [accent setFill];
+    UIRectFill(CGRectMake(0, 0, rect.size.width, 6));
+
+    NSString *header = [NSString stringWithFormat:pl("wloc · Restore Step %ld/2", "wloc · 恢复原样 %ld/2"), (long)(self.restoreStepIndex + 1)];
+    [header drawInRect:CGRectMake(26, 20, 360, 28) withAttributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:20.5 weight:UIFontWeightBold],
+        NSForegroundColorAttributeName: accent
+    }];
+
+    CGFloat dotStartX = rect.size.width - 26 - (2 * 14 + 8);
+    for (NSInteger i = 0; i < 2; i++) {
+        BOOL active = (i == self.restoreStepIndex);
+        BOOL done = (i < self.restoreStepIndex);
+        CGFloat x = dotStartX + i * 22;
+        UIBezierPath *d = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(x, 27, 14, 14)];
+        UIColor *c = active ? accent : (done ? [UIColor colorWithRed:0.20 green:0.84 blue:0.52 alpha:1.0] : [UIColor colorWithWhite:1.0 alpha:0.22]);
+        [c setFill];
+        [d fill];
+    }
+
+    [[UIColor colorWithWhite:1.0 alpha:0.12] setFill];
+    UIRectFill(CGRectMake(26, 56, rect.size.width - 52, 1.5));
+
+    NSString *title = isStep1
+        ? pl("Remove CA\nProfile", "删除 CA\n描述文件")
+        : pl("Disable WLOC\n& MITM", "关闭模块\n与 HTTPS 解密");
+    NSString *pathHint = isStep1
+        ? @"VPN & Device Mgmt → Shadowrocket → Remove"
+        : @"Apple WLOC OFF · default.conf → HTTPS Decryption OFF";
+    NSString *footer = isStep1
+        ? pl("Tap ▶⏸ / ⏩ when removed → jump to Shadowrocket",
+             "删完后点小窗 ▶⏸ 或 ⏩ → 自动跳去小火箭")
+        : pl("Tap ▶⏸ / ⏩ when done → return to wloc",
+             "关完后点小窗 ▶⏸ 或 ⏩ → 自动返回 wloc");
+
+    if (isStep1) {
+        wloc_draw_remove_profile_anim(CGPointMake(452, 134), self.animTick, accent);
+    } else {
+        wloc_draw_animated_toggle(CGRectMake(388, 100, 128, 68), NO, self.animTick, accent);
+    }
+
+    [title drawInRect:CGRectMake(28, 76, 344, 86) withAttributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:30 weight:UIFontWeightHeavy],
+        NSForegroundColorAttributeName: UIColor.whiteColor
+    }];
+    [pathHint drawInRect:CGRectMake(28, 174, 504, 28) withAttributes:@{
+        NSFontAttributeName: [UIFont monospacedSystemFontOfSize:15.5 weight:UIFontWeightSemibold],
+        NSForegroundColorAttributeName: accent
+    }];
+    [footer drawInRect:CGRectMake(28, 214, 504, 28) withAttributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:17.5 weight:UIFontWeightMedium],
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.80]
+    }];
+}
+
 - (void)enqueueCurrentFrame {
     if (!self.sourceView) return;
     AVSampleBufferDisplayLayer *layer = self.sourceView.displayLayer;
@@ -1307,6 +1482,8 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
         CGRect rect = CGRectMake(0, 0, (CGFloat)kPiPWidth, (CGFloat)kPiPHeight);
         if (self.currentMode == WLOCPiPGuideModeRocketSetup) {
             [self drawRocketSetupCardInRect:rect];
+        } else if (self.currentMode == WLOCPiPGuideModeFullRestore) {
+            [self drawFullRestoreCardInRect:rect];
         } else {
             [self drawRefreshCardInRect:rect];
         }
@@ -1387,10 +1564,11 @@ failedToStartPictureInPictureWithError:(NSError *)error {
                         setPlaying:(BOOL)playing {
     (void)pictureInPictureController;
     (void)playing;
-    if (self.currentMode == WLOCPiPGuideModeRocketSetup &&
-        !self.setupCompleted &&
-        (CFAbsoluteTimeGetCurrent() - self.pipStartedAt) > 0.6) {
+    if ((CFAbsoluteTimeGetCurrent() - self.pipStartedAt) <= 0.6) return;
+    if (self.currentMode == WLOCPiPGuideModeRocketSetup && !self.setupCompleted) {
         [self advanceSetupStepAndJump];
+    } else if (self.currentMode == WLOCPiPGuideModeFullRestore && !self.fullRestoreCompleted) {
+        [self advanceFullRestoreStepAndJump];
     }
 }
 
@@ -1416,10 +1594,12 @@ failedToStartPictureInPictureWithError:(NSError *)error {
                  completionHandler:(void (^)(void))completionHandler {
     (void)pictureInPictureController;
     (void)skipInterval;
-    if (self.currentMode == WLOCPiPGuideModeRocketSetup &&
-        !self.setupCompleted &&
-        (CFAbsoluteTimeGetCurrent() - self.pipStartedAt) > 0.4) {
-        [self advanceSetupStepAndJump];
+    if ((CFAbsoluteTimeGetCurrent() - self.pipStartedAt) > 0.4) {
+        if (self.currentMode == WLOCPiPGuideModeRocketSetup && !self.setupCompleted) {
+            [self advanceSetupStepAndJump];
+        } else if (self.currentMode == WLOCPiPGuideModeFullRestore && !self.fullRestoreCompleted) {
+            [self advanceFullRestoreStepAndJump];
+        }
     }
     if (completionHandler) completionHandler();
 }

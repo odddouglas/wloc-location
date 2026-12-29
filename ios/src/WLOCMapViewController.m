@@ -2,6 +2,7 @@
 #import <MapKit/MapKit.h>
 #import "WLOCBridgeClient.h"
 #import "WLOCPiPGuideManager.h"
+#import "WLOCRootRunner.h"
 #import "WLOCSetupViewController.h"
 #import "WLOCStorage.h"
 #include "coords.h"
@@ -80,6 +81,13 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     WLOCBridgeStateActive
 };
 
+typedef NS_ENUM(NSInteger, WLOCTrustdState) {
+    WLOCTrustdStateChecking = 0,
+    WLOCTrustdStateUnlocked,
+    WLOCTrustdStateLocked,
+    WLOCTrustdStateError
+};
+
 @interface WLOCMapViewController () <MKMapViewDelegate, CLLocationManagerDelegate, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 
 @property(nonatomic, strong) MKMapView *mapView;
@@ -124,7 +132,12 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
 @property(nonatomic, strong) UITableView *favoritesTable;
 @property(nonatomic, strong) NSArray<WLOCFavorite *> *favoriteItems;
 
-/* Rocket pane */
+/* Setup pane (2 bars: ① trustd rule + reboot, ② Shadowrocket PiP) */
+@property(nonatomic) WLOCTrustdState trustdState;
+@property(nonatomic, strong) UIView *trustdDot;
+@property(nonatomic, strong) UILabel *trustdStatusLabel;
+@property(nonatomic, strong) UIButton *trustdActionButton;
+@property(nonatomic, strong) UIView *rocketDot;
 @property(nonatomic, strong) UILabel *rocketStatusLabel;
 @property(nonatomic, strong) UIButton *rocketPrimaryButton;
 @property(nonatomic) BOOL awaitingRocketSetupReturn;
@@ -187,11 +200,13 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     [self updateParamsPill];
     [self updateLocatePane];
     [self setBridgeState:WLOCBridgeStateChecking message:nil];
+    [self setTrustdState:WLOCTrustdStateChecking];
 
     /* Start centered near Shenzhen (default coordinate in module) */
     CLLocationCoordinate2D defaultWGS = CLLocationCoordinate2DMake(22.544577, 113.941140);
     [self selectCoordinate:defaultWGS name:ml("Target Location", "默认位置") address:ml("Tap anywhere on map to adjust", "点击地图任意位置重新选点")];
 
+    [self checkTrustdRuleStatus];
     [self refreshActiveLocation];
     if (self.locationManager.authorizationStatus == kCLAuthorizationStatusAuthorizedWhenInUse ||
         self.locationManager.authorizationStatus == kCLAuthorizationStatusAuthorizedAlways) {
@@ -502,7 +517,7 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     self.modeSegment = [[UISegmentedControl alloc] initWithItems:@[
         ml("Locate", "定位"),
         ml("Favorites", "收藏"),
-        ml("Rocket", "小火箭")
+        ml("Setup", "配置")
     ]];
     self.modeSegment.selectedSegmentIndex = 0;
     [self.modeSegment addTarget:self action:@selector(modeSegmentChanged) forControlEvents:UIControlEventValueChanged];
@@ -721,41 +736,113 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     return btn;
 }
 
-- (UIView *)buildRocketPane {
-    self.rocketStatusLabel = [UILabel new];
-    self.rocketStatusLabel.font = [UIFont monospacedSystemFontOfSize:12.5 weight:UIFontWeightMedium];
-    self.rocketStatusLabel.textColor = UIColor.secondaryLabelColor;
-    self.rocketStatusLabel.numberOfLines = 2;
-    self.rocketStatusLabel.textAlignment = NSTextAlignmentCenter;
-    self.rocketStatusLabel.text = ml("Powered by Shadowrocket MITM bridge", "底层通过 Shadowrocket MITM 桥接注入");
-
-    UIButtonConfiguration *heroCfg = [UIButtonConfiguration tintedButtonConfiguration];
-    heroCfg.title = ml("Guided Shadowrocket Setup (PiP)", "一键配置小火箭（小窗指引）");
-    heroCfg.baseBackgroundColor = UIColor.systemIndigoColor;
-    heroCfg.baseForegroundColor = UIColor.systemIndigoColor;
-    heroCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    heroCfg.image = [UIImage systemImageNamed:@"pip.enter" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]];
-    heroCfg.imagePadding = 6;
-    heroCfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *inc) {
+- (UIButton *)compactActionCapsule:(NSString *)title color:(UIColor *)color action:(SEL)action {
+    UIButtonConfiguration *cfg = [UIButtonConfiguration tintedButtonConfiguration];
+    cfg.title = title;
+    cfg.baseBackgroundColor = color;
+    cfg.baseForegroundColor = color;
+    cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(7, 12, 7, 12);
+    cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *inc) {
         NSMutableDictionary *d = [inc mutableCopy];
-        d[NSFontAttributeName] = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        d[NSFontAttributeName] = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
         return d;
     };
-    self.rocketPrimaryButton = [UIButton buttonWithConfiguration:heroCfg primaryAction:nil];
-    self.rocketPrimaryButton.layer.cornerRadius = 24;
-    self.rocketPrimaryButton.layer.borderWidth = 1.0;
-    self.rocketPrimaryButton.layer.borderColor = [UIColor.systemIndigoColor colorWithAlphaComponent:0.35].CGColor;
-    [self.rocketPrimaryButton addTarget:self action:@selector(rocketPrimaryAction) forControlEvents:UIControlEventTouchUpInside];
-    [self.rocketPrimaryButton.heightAnchor constraintEqualToConstant:48].active = YES;
+    UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    [btn.heightAnchor constraintEqualToConstant:36].active = YES;
+    [btn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [btn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    return btn;
+}
+
+- (UIView *)buildSetupBarWithEyebrow:(NSString *)eyebrow
+                                 dot:(UIView * __autoreleasing *)outDot
+                         statusLabel:(UILabel * __autoreleasing *)outLabel
+                              button:(UIButton *)button {
+    UIView *bar = [UIView new];
+    bar.backgroundColor = [UIColor.secondarySystemFillColor colorWithAlphaComponent:0.55];
+    bar.layer.cornerRadius = 14;
+
+    UILabel *eye = [UILabel new];
+    eye.text = eyebrow;
+    eye.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    eye.textColor = UIColor.secondaryLabelColor;
+
+    UIView *dot = [UIView new];
+    dot.translatesAutoresizingMaskIntoConstraints = NO;
+    dot.layer.cornerRadius = 4;
+    dot.backgroundColor = UIColor.systemGrayColor;
+    [dot.widthAnchor constraintEqualToConstant:8].active = YES;
+    [dot.heightAnchor constraintEqualToConstant:8].active = YES;
+
+    UILabel *status = [UILabel new];
+    status.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
+    status.textColor = UIColor.labelColor;
+    status.numberOfLines = 1;
+    status.lineBreakMode = NSLineBreakByTruncatingTail;
+
+    UIStackView *statusRow = [[UIStackView alloc] initWithArrangedSubviews:@[dot, status]];
+    statusRow.axis = UILayoutConstraintAxisHorizontal;
+    statusRow.alignment = UIStackViewAlignmentCenter;
+    statusRow.spacing = 6;
+
+    UIStackView *leftCol = [[UIStackView alloc] initWithArrangedSubviews:@[eye, statusRow]];
+    leftCol.axis = UILayoutConstraintAxisVertical;
+    leftCol.spacing = 3;
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[leftCol, button]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 10;
+    row.translatesAutoresizingMaskIntoConstraints = NO;
+    [bar addSubview:row];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [row.topAnchor constraintEqualToAnchor:bar.topAnchor constant:10],
+        [row.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-10],
+        [row.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:12],
+        [row.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-10]
+    ]];
+
+    if (outDot) *outDot = dot;
+    if (outLabel) *outLabel = status;
+    return bar;
+}
+
+- (UIView *)buildRocketPane {
+    self.trustdActionButton = [self compactActionCapsule:ml("Check", "检查")
+                                                   color:UIColor.systemBlueColor
+                                                  action:@selector(trustdBarAction)];
+    UIView *trustdDot = nil;
+    UILabel *trustdLbl = nil;
+    UIView *trustdBar = [self buildSetupBarWithEyebrow:ml("1. trustd Pinning Rule", "① trustd 证书规则")
+                                                   dot:&trustdDot
+                                           statusLabel:&trustdLbl
+                                                button:self.trustdActionButton];
+    self.trustdDot = trustdDot;
+    self.trustdStatusLabel = trustdLbl;
+
+    self.rocketPrimaryButton = [self compactActionCapsule:ml("Setup PiP", "小窗配置")
+                                                    color:UIColor.systemIndigoColor
+                                                   action:@selector(rocketPrimaryAction)];
+    UIView *rocketDot = nil;
+    UILabel *rocketLbl = nil;
+    UIView *rocketBar = [self buildSetupBarWithEyebrow:ml("2. Shadowrocket Bridge", "② 小火箭桥接")
+                                                   dot:&rocketDot
+                                           statusLabel:&rocketLbl
+                                                button:self.rocketPrimaryButton];
+    self.rocketDot = rocketDot;
+    self.rocketStatusLabel = rocketLbl;
 
     UIButton *recheckBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [recheckBtn setTitle:ml("Re-check", "重新检测") forState:UIControlStateNormal];
+    [recheckBtn setTitle:ml("Re-check All", "全部重检") forState:UIControlStateNormal];
     recheckBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
     recheckBtn.tintColor = UIColor.secondaryLabelColor;
-    [recheckBtn addTarget:self action:@selector(refreshActiveLocation) forControlEvents:UIControlEventTouchUpInside];
+    [recheckBtn addTarget:self action:@selector(recheckAllStatus) forControlEvents:UIControlEventTouchUpInside];
 
     UIButton *manageBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [manageBtn setTitle:ml("trustd & Logs →", "trustd 规则与日志 →") forState:UIControlStateNormal];
+    [manageBtn setTitle:ml("Full Logs & Settings →", "完整日志与高级设置 →") forState:UIControlStateNormal];
     manageBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
     manageBtn.tintColor = UIColor.systemBlueColor;
     [manageBtn addTarget:self action:@selector(openSetupSheet) forControlEvents:UIControlEventTouchUpInside];
@@ -763,11 +850,11 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     UIStackView *linkRow = [[UIStackView alloc] initWithArrangedSubviews:@[recheckBtn, manageBtn]];
     linkRow.axis = UILayoutConstraintAxisHorizontal;
     linkRow.distribution = UIStackViewDistributionEqualSpacing;
-    [linkRow.heightAnchor constraintEqualToConstant:30].active = YES;
+    [linkRow.heightAnchor constraintEqualToConstant:26].active = YES;
 
-    UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[self.rocketStatusLabel, self.rocketPrimaryButton, linkRow]];
+    UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[trustdBar, rocketBar, linkRow]];
     pane.axis = UILayoutConstraintAxisVertical;
-    pane.spacing = 12;
+    pane.spacing = 8;
     return pane;
 }
 
@@ -825,50 +912,113 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     self.favoritesPane.hidden = (idx != 1);
     self.rocketPane.hidden = (idx != 2);
     if (idx == 1) [self updateFavoriteItems];
+    if (idx == 2 && (self.trustdState == WLOCTrustdStateChecking || self.trustdState == WLOCTrustdStateError)) {
+        [self checkTrustdRuleStatus];
+    }
+}
+
+- (void)setTrustdState:(WLOCTrustdState)state {
+    self.trustdState = state;
+    UIColor *dotColor = UIColor.systemGrayColor;
+    NSString *statusText = ml("Checking…", "检测中…");
+    UIColor *btnColor = UIColor.systemBlueColor;
+    NSString *btnTitle = ml("Check", "检查");
+
+    switch (state) {
+        case WLOCTrustdStateUnlocked:
+            dotColor = UIColor.systemGreenColor;
+            statusText = ml("Unlocked (absent)", "已解锁 (absent)");
+            btnColor = UIColor.systemGreenColor;
+            btnTitle = ml("Reboot", "重启");
+            break;
+        case WLOCTrustdStateLocked:
+            dotColor = UIColor.systemOrangeColor;
+            statusText = ml("1014 locked (present)", "检测到 1014 锁定");
+            btnColor = UIColor.systemOrangeColor;
+            btnTitle = ml("Remove & Reboot", "移除并重启");
+            break;
+        case WLOCTrustdStateError:
+            dotColor = UIColor.systemRedColor;
+            statusText = ml("Error · see logs", "异常（点日志查看）");
+            btnColor = UIColor.systemBlueColor;
+            btnTitle = ml("Check", "检查");
+            break;
+        case WLOCTrustdStateChecking:
+        default:
+            break;
+    }
+
+    self.trustdDot.backgroundColor = dotColor;
+    self.trustdStatusLabel.text = statusText;
+    self.trustdStatusLabel.textColor = (state == WLOCTrustdStateLocked) ? UIColor.systemOrangeColor : UIColor.labelColor;
+    if (self.trustdActionButton) {
+        UIButtonConfiguration *cfg = self.trustdActionButton.configuration;
+        cfg.title = btnTitle;
+        cfg.baseBackgroundColor = btnColor;
+        cfg.baseForegroundColor = btnColor;
+        self.trustdActionButton.configuration = cfg;
+    }
+    [self updateTopStatusCapsule];
+}
+
+- (void)updateTopStatusCapsule {
+    if (self.bridgeState == WLOCBridgeStateActive) {
+        self.statusDot.backgroundColor = UIColor.systemGreenColor;
+        self.statusLabel.text = ml("Active", "已生效");
+    } else if (self.bridgeState == WLOCBridgeStateReady) {
+        self.statusDot.backgroundColor = UIColor.systemBlueColor;
+        self.statusLabel.text = ml("Ready", "就绪");
+    } else if (self.trustdState == WLOCTrustdStateLocked) {
+        self.statusDot.backgroundColor = UIColor.systemOrangeColor;
+        self.statusLabel.text = ml("Rule Locked", "待移除规则");
+    } else if (self.bridgeState == WLOCBridgeStateOffline) {
+        self.statusDot.backgroundColor = UIColor.systemOrangeColor;
+        self.statusLabel.text = ml("Offline", "未连接");
+    } else {
+        self.statusDot.backgroundColor = UIColor.systemGrayColor;
+        self.statusLabel.text = ml("Checking", "检测中");
+    }
 }
 
 - (void)setBridgeState:(WLOCBridgeState)state message:(nullable NSString *)message {
     self.bridgeState = state;
-    UIColor *heroColor = UIColor.systemIndigoColor;
-    NSString *heroTitle = ml("Guided Shadowrocket Setup (PiP)", "一键配置小火箭（小窗指引）");
+    UIColor *dotColor = UIColor.systemGrayColor;
+    NSString *statusText = ml("Checking…", "检测中…");
+    UIColor *btnColor = UIColor.systemIndigoColor;
+    NSString *btnTitle = ml("Setup PiP", "小窗配置");
     switch (state) {
         case WLOCBridgeStateActive:
-            self.statusDot.backgroundColor = UIColor.systemGreenColor;
-            self.statusLabel.text = ml("Active", "已生效");
-            self.rocketStatusLabel.textColor = UIColor.systemGreenColor;
-            heroColor = UIColor.systemGreenColor;
-            heroTitle = ml("PiP Refresh Location", "小窗刷新定位");
+            dotColor = UIColor.systemGreenColor;
+            statusText = ml("Active (spoofing)", "已生效");
+            btnColor = UIColor.systemGreenColor;
+            btnTitle = ml("PiP Refresh", "小窗刷新");
             break;
         case WLOCBridgeStateReady:
-            self.statusDot.backgroundColor = UIColor.systemBlueColor;
-            self.statusLabel.text = ml("Ready", "就绪");
-            self.rocketStatusLabel.textColor = UIColor.systemBlueColor;
-            heroColor = UIColor.systemBlueColor;
-            heroTitle = ml("PiP Refresh Location", "小窗刷新定位");
+            dotColor = UIColor.systemBlueColor;
+            statusText = ml("Connected (pass-through)", "已连通（透传）");
+            btnColor = UIColor.systemBlueColor;
+            btnTitle = ml("PiP Refresh", "小窗刷新");
             break;
         case WLOCBridgeStateOffline:
-            self.statusDot.backgroundColor = UIColor.systemOrangeColor;
-            self.statusLabel.text = ml("Offline", "未连接");
-            self.rocketStatusLabel.textColor = UIColor.systemOrangeColor;
+            dotColor = UIColor.systemOrangeColor;
+            statusText = ml("Offline · VPN/MITM", "未连接");
             break;
         case WLOCBridgeStateChecking:
         default:
-            self.statusDot.backgroundColor = UIColor.systemGrayColor;
-            self.statusLabel.text = ml("Checking", "检测中");
-            self.rocketStatusLabel.textColor = UIColor.secondaryLabelColor;
             break;
     }
+    self.rocketDot.backgroundColor = dotColor;
+    self.rocketStatusLabel.text = statusText;
+    self.rocketStatusLabel.textColor = (state == WLOCBridgeStateOffline) ? UIColor.systemOrangeColor : UIColor.labelColor;
     if (self.rocketPrimaryButton) {
         UIButtonConfiguration *cfg = self.rocketPrimaryButton.configuration;
-        cfg.title = heroTitle;
-        cfg.baseBackgroundColor = heroColor;
-        cfg.baseForegroundColor = heroColor;
+        cfg.title = btnTitle;
+        cfg.baseBackgroundColor = btnColor;
+        cfg.baseForegroundColor = btnColor;
         self.rocketPrimaryButton.configuration = cfg;
-        self.rocketPrimaryButton.layer.borderColor = [heroColor colorWithAlphaComponent:0.35].CGColor;
     }
-    if (message) {
-        self.rocketStatusLabel.text = message;
-    }
+    [self updateTopStatusCapsule];
+    (void)message;
 }
 
 - (void)handleAppDidBecomeActive {
@@ -1266,6 +1416,108 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)recheckAllStatus {
+    [self checkTrustdRuleStatus];
+    [self refreshActiveLocation];
+}
+
+- (void)checkTrustdRuleStatus {
+    [self setTrustdState:WLOCTrustdStateChecking];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL ok = NO;
+        NSString *log = wloc_run_root_helper(@"check", &ok);
+        WLOCTrustdState nextState = WLOCTrustdStateError;
+        if (ok) {
+            if ([log containsString:@"Target rule: absent"] || [log containsString:@"目标规则：已移除"]) {
+                nextState = WLOCTrustdStateUnlocked;
+            } else if ([log containsString:@"Target rule: present"] || [log containsString:@"目标规则：存在"]) {
+                nextState = WLOCTrustdStateLocked;
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [s setTrustdState:nextState];
+        });
+    });
+}
+
+- (void)presentPowerPromptWithTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:ml("Reboot Now", "立即重启")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        if (!wloc_trigger_device_power(NO)) {
+            [self showAlert:ml("Reboot Failed", "自动重启失败")
+                    message:ml("Please reboot manually via Settings -> General -> Shut Down.",
+                               "请手动前往 设置 -> 通用 -> 关机 后再开机。")];
+        }
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:ml("Shut Down", "立即关机")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        if (!wloc_trigger_device_power(YES)) {
+            [self showAlert:ml("Shut Down Failed", "自动关机失败")
+                    message:ml("Please shut down manually via Settings -> General -> Shut Down.",
+                               "请手动前往 设置 -> 通用 -> 关机。")];
+        }
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:ml("Later", "稍后手动") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)trustdBarAction {
+    if (self.trustdState == WLOCTrustdStateLocked) {
+        UIAlertController *confirm = [UIAlertController alertControllerWithTitle:ml("Remove 1014 rule?", "移除 1014 锁定规则？")
+                                                                         message:ml("Backs up pinningrules.sqlite3 first, removes the gs-loc rule, then prompts to reboot.",
+                                                                                    "先自动备份 pinningrules.sqlite3，移除 gs-loc 锁定规则后立即弹出重启/关机。")
+                                                                  preferredStyle:UIAlertControllerStyleAlert];
+        [confirm addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
+        __weak typeof(self) weakSelf = self;
+        [confirm addAction:[UIAlertAction actionWithTitle:ml("Remove", "移除") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.trustdActionButton.enabled = NO;
+            [s setTrustdState:WLOCTrustdStateChecking];
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                BOOL ok = NO;
+                NSString *log = wloc_run_root_helper(@"apply", &ok);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    s.trustdActionButton.enabled = YES;
+                    if (ok && ([log containsString:@"Applied."] || [log containsString:@"修改完成"] ||
+                               [log containsString:@"already absent"] || [log containsString:@"已经移除"])) {
+                        [s setTrustdState:WLOCTrustdStateUnlocked];
+                        [s presentPowerPromptWithTitle:ml("Reboot Required", "需要重启生效")
+                                               message:ml("Rule removed. Reboot now so trustd reloads the database.",
+                                                          "规则已移除，请立即重启以让 trustd 重新加载。")];
+                    } else {
+                        [s setTrustdState:WLOCTrustdStateError];
+                        [s showAlert:ml("Apply Failed", "移除失败")
+                             message:ml("Open Full Logs & Settings to inspect the helper log.", "请点「完整日志与高级设置」查看详细报错。")];
+                    }
+                });
+            });
+        }]];
+        [self presentViewController:confirm animated:YES completion:nil];
+        return;
+    }
+
+    if (self.trustdState == WLOCTrustdStateUnlocked) {
+        [self presentPowerPromptWithTitle:ml("Reboot or Shut Down?", "重启或关机？")
+                                  message:ml("TrollStore and your saved rules will remain intact.",
+                                             "巨魔与已保存的规则在重启后会完整保留。")];
+        return;
+    }
+
+    [self checkTrustdRuleStatus];
 }
 
 - (void)rocketPrimaryAction {

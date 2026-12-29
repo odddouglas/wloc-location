@@ -103,11 +103,12 @@ static BOOL wloc_contains_cjk(NSString *text) {
     return NO;
 }
 
-@interface WLOCMapViewController () <MKMapViewDelegate, CLLocationManagerDelegate, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
+@interface WLOCMapViewController () <MKMapViewDelegate, MKLocalSearchCompleterDelegate, CLLocationManagerDelegate, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 
 @property(nonatomic, strong) MKMapView *mapView;
 @property(nonatomic, strong, nullable) MKTileOverlay *activeTileOverlay;
 @property(nonatomic, strong, nullable) MKPointAnnotation *pinAnnotation;
+@property(nonatomic, strong, nullable) MKPointAnnotation *activePinAnnotation;
 @property(nonatomic, strong) CLLocationManager *locationManager;
 @property(nonatomic, strong, nullable) CLLocation *realUserLocation;
 @property(nonatomic, strong) CLGeocoder *geocoder;
@@ -116,6 +117,8 @@ static BOOL wloc_contains_cjk(NSString *text) {
 @property(nonatomic, strong) UITextField *searchField;
 @property(nonatomic, strong) UIView *searchDropdownContainer;
 @property(nonatomic, strong) UITableView *searchDropdownTable;
+@property(nonatomic, strong) MKLocalSearchCompleter *searchCompleter;
+@property(nonatomic, strong) NSArray<MKLocalSearchCompletion *> *completerResults;
 @property(nonatomic, strong) NSArray<WLOCSearchResult *> *searchResults;
 
 /* Top-left floating status capsule */
@@ -123,8 +126,14 @@ static BOOL wloc_contains_cjk(NSString *text) {
 @property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic) WLOCBridgeState bridgeState;
 @property(nonatomic, copy, nullable) NSString *lastBridgeShortReason;
+@property(nonatomic) BOOL lastBridgeErrorIsVPNOff;
 
 /* Bottom floating card */
+@property(nonatomic, strong) UIView *bottomCardContainer;
+@property(nonatomic, strong) UIView *collapsedBar;
+@property(nonatomic, strong) UIView *collapsedDot;
+@property(nonatomic, strong) UILabel *collapsedTitleLabel;
+@property(nonatomic) BOOL cardCollapsed;
 @property(nonatomic, strong) UISegmentedControl *modeSegment;
 @property(nonatomic, strong) UIView *locatePane;
 @property(nonatomic, strong) UIView *favoritesPane;
@@ -147,6 +156,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
 @property(nonatomic, strong) UIButton *favClearButton;
 @property(nonatomic, strong) UITableView *favoritesTable;
 @property(nonatomic, strong) NSArray<WLOCFavorite *> *favoriteItems;
+@property(nonatomic, strong) NSArray<WLOCFavorite *> *recentItems;
 
 /* Setup pane (2 bars: ① trustd rule + reboot, ② Shadowrocket PiP) */
 @property(nonatomic) WLOCRuleStatus trustdStatus;
@@ -210,6 +220,8 @@ static BOOL wloc_contains_cjk(NSString *text) {
                                                name:WLOCRuleDiagnosisDidChangeNotification
                                              object:nil];
 
+    self.searchCompleter = [MKLocalSearchCompleter new];
+    self.searchCompleter.delegate = self;
     [self buildMap];
     [self buildTopOverlays];
     [self buildBottomCard];
@@ -311,6 +323,10 @@ static BOOL wloc_contains_cjk(NSString *text) {
             [self.mapView setCenterCoordinate:display animated:NO];
         }
     }
+    if (self.activePinAnnotation && WLOCBridgeClient.shared.lastActive) {
+        WLOCActiveLocation *act = WLOCBridgeClient.shared.lastActive;
+        self.activePinAnnotation.coordinate = [self displayCoordinateForWGS:CLLocationCoordinate2DMake(act.latitude, act.longitude)];
+    }
     self.lastAppliedLayer = layerIndex;
 }
 
@@ -359,6 +375,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     self.searchField.autocorrectionType = UITextAutocorrectionTypeNo;
     self.searchField.autocapitalizationType = UITextAutocapitalizationTypeNone;
     self.searchField.delegate = self;
+    [self.searchField addTarget:self action:@selector(searchTextChanged:) forControlEvents:UIControlEventEditingChanged];
 
     UIButton *pasteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     pasteBtn.translatesAutoresizingMaskIntoConstraints = NO;
@@ -519,9 +536,10 @@ static BOOL wloc_contains_cjk(NSString *text) {
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     UIVisualEffectView *cardBlur = nil;
     UIView *cardContainer = wloc_glass_container(28.0, UIBlurEffectStyleSystemThickMaterial, &cardBlur);
+    self.bottomCardContainer = cardContainer;
     [self.view addSubview:cardContainer];
 
-    /* Grabber */
+    /* Grabber (tap or swipe down to collapse) */
     UIView *grabber = [UIView new];
     grabber.backgroundColor = UIColor.tertiaryLabelColor;
     grabber.layer.cornerRadius = 2.5;
@@ -534,9 +552,54 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [grabberWrap addSubview:grabber];
     [NSLayoutConstraint activateConstraints:@[
         [grabber.centerXAnchor constraintEqualToAnchor:grabberWrap.centerXAnchor],
-        [grabber.topAnchor constraintEqualToAnchor:grabberWrap.topAnchor],
-        [grabber.bottomAnchor constraintEqualToAnchor:grabberWrap.bottomAnchor]
+        [grabber.topAnchor constraintEqualToAnchor:grabberWrap.topAnchor constant:4],
+        [grabber.bottomAnchor constraintEqualToAnchor:grabberWrap.bottomAnchor constant:-4]
     ]];
+    UITapGestureRecognizer *grabTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggleCardCollapsed)];
+    [grabberWrap addGestureRecognizer:grabTap];
+
+    UISwipeGestureRecognizer *swipeDown = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(collapseBottomCard)];
+    swipeDown.direction = UISwipeGestureRecognizerDirectionDown;
+    [cardContainer addGestureRecognizer:swipeDown];
+
+    UISwipeGestureRecognizer *swipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(expandBottomCard)];
+    swipeUp.direction = UISwipeGestureRecognizerDirectionUp;
+    [cardContainer addGestureRecognizer:swipeUp];
+
+    /* Collapsed compact bar */
+    self.collapsedBar = [UIView new];
+    self.collapsedBar.hidden = YES;
+    self.collapsedDot = [UIView new];
+    self.collapsedDot.translatesAutoresizingMaskIntoConstraints = NO;
+    self.collapsedDot.layer.cornerRadius = 4;
+    self.collapsedDot.backgroundColor = UIColor.systemBlueColor;
+    [self.collapsedDot.widthAnchor constraintEqualToConstant:8].active = YES;
+    [self.collapsedDot.heightAnchor constraintEqualToConstant:8].active = YES;
+
+    self.collapsedTitleLabel = [UILabel new];
+    self.collapsedTitleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightSemibold];
+    self.collapsedTitleLabel.textColor = UIColor.labelColor;
+    self.collapsedTitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+
+    UIImageView *expandIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.up" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]]];
+    expandIcon.tintColor = UIColor.secondaryLabelColor;
+    [expandIcon setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIStackView *cRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.collapsedDot, self.collapsedTitleLabel, expandIcon]];
+    cRow.axis = UILayoutConstraintAxisHorizontal;
+    cRow.alignment = UIStackViewAlignmentCenter;
+    cRow.spacing = 8;
+    cRow.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.collapsedBar addSubview:cRow];
+    [NSLayoutConstraint activateConstraints:@[
+        [cRow.topAnchor constraintEqualToAnchor:self.collapsedBar.topAnchor constant:2],
+        [cRow.bottomAnchor constraintEqualToAnchor:self.collapsedBar.bottomAnchor constant:-2],
+        [cRow.leadingAnchor constraintEqualToAnchor:self.collapsedBar.leadingAnchor],
+        [cRow.trailingAnchor constraintEqualToAnchor:self.collapsedBar.trailingAnchor],
+        [self.collapsedBar.heightAnchor constraintEqualToConstant:30]
+    ]];
+    UITapGestureRecognizer *cTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(expandBottomCard)];
+    [self.collapsedBar addGestureRecognizer:cTap];
 
     /* 3-Segment Control */
     self.modeSegment = [[UISegmentedControl alloc] initWithItems:@[
@@ -557,6 +620,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         grabberWrap,
+        self.collapsedBar,
         self.modeSegment,
         self.locatePane,
         self.favoritesPane,
@@ -931,7 +995,47 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
 #pragma mark - State Updates
 
+- (void)toggleCardCollapsed {
+    [self setCardCollapsed:!self.cardCollapsed animated:YES];
+}
+
+- (void)collapseBottomCard {
+    [self setCardCollapsed:YES animated:YES];
+}
+
+- (void)expandBottomCard {
+    [self setCardCollapsed:NO animated:YES];
+}
+
+- (void)setCardCollapsed:(BOOL)collapsed animated:(BOOL)animated {
+    if (self.cardCollapsed == collapsed) return;
+    self.cardCollapsed = collapsed;
+    NSInteger idx = self.modeSegment.selectedSegmentIndex;
+    dispatch_block_t apply = ^{
+        self.collapsedBar.hidden = !collapsed;
+        self.modeSegment.hidden = collapsed;
+        self.locatePane.hidden = collapsed || (idx != 0);
+        self.favoritesPane.hidden = collapsed || (idx != 1);
+        self.rocketPane.hidden = collapsed || (idx != 2);
+        [self.view layoutIfNeeded];
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.25
+                              delay:0
+             usingSpringWithDamping:0.86
+              initialSpringVelocity:0.4
+                            options:UIViewAnimationOptionCurveEaseInOut
+                         animations:apply
+                         completion:nil];
+    } else {
+        apply();
+    }
+}
+
 - (void)modeSegmentChanged {
+    if (self.cardCollapsed) {
+        [self setCardCollapsed:NO animated:NO];
+    }
     NSInteger idx = self.modeSegment.selectedSegmentIndex;
     self.locatePane.hidden = (idx != 0);
     self.favoritesPane.hidden = (idx != 1);
@@ -1037,6 +1141,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         self.statusDot.backgroundColor = UIColor.systemGrayColor;
         self.statusLabel.text = ml("Checking", "检测中");
     }
+    self.collapsedDot.backgroundColor = self.statusDot.backgroundColor;
 }
 
 - (void)setBridgeState:(WLOCBridgeState)state message:(nullable NSString *)message {
@@ -1063,6 +1168,10 @@ static BOOL wloc_contains_cjk(NSString *text) {
             statusText = self.lastBridgeShortReason.length > 0
                 ? self.lastBridgeShortReason
                 : ml("Offline · VPN/MITM", "未连接");
+            if (self.lastBridgeErrorIsVPNOff && WLOCStorage.shared.hasConnectedBridgeOnce) {
+                btnColor = UIColor.systemTealColor;
+                btnTitle = ml("Connect VPN", "一键连 VPN");
+            }
             break;
         case WLOCBridgeStateChecking:
         default:
@@ -1097,11 +1206,25 @@ static BOOL wloc_contains_cjk(NSString *text) {
 }
 
 - (void)refreshPinAppearance {
-    if (!self.pinAnnotation) return;
     WLOCActiveLocation *active = WLOCBridgeClient.shared.lastActive;
     BOOL match = active && self.hasSelection &&
         fabs(active.latitude - self.selectedWGS.latitude) < 1e-4 &&
         fabs(active.longitude - self.selectedWGS.longitude) < 1e-4;
+
+    if (active && !match) {
+        CLLocationCoordinate2D actDisplay = [self displayCoordinateForWGS:CLLocationCoordinate2DMake(active.latitude, active.longitude)];
+        if (!self.activePinAnnotation) {
+            self.activePinAnnotation = [MKPointAnnotation new];
+            self.activePinAnnotation.title = ml("Active Location", "当前生效位置");
+            [self.mapView addAnnotation:self.activePinAnnotation];
+        }
+        self.activePinAnnotation.coordinate = actDisplay;
+    } else if (self.activePinAnnotation) {
+        [self.mapView removeAnnotation:self.activePinAnnotation];
+        self.activePinAnnotation = nil;
+    }
+
+    if (!self.pinAnnotation) return;
     if (match != self.pinCurrentlyActiveColor) {
         self.pinCurrentlyActiveColor = match;
         MKAnnotationView *av = [self.mapView viewForAnnotation:self.pinAnnotation];
@@ -1139,6 +1262,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     }
 
     self.placeTitleLabel.text = (self.selectedName.length > 0) ? self.selectedName : ml("Pinned Location", "已选位置");
+    self.collapsedTitleLabel.text = self.placeTitleLabel.text;
     self.placeAddressLabel.text = (self.selectedAddress.length > 0) ? self.selectedAddress : ml("Tap map to adjust target", "点击地图可微调坐标");
 
     /* Favorite star */
@@ -1167,6 +1291,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
 - (void)updateFavoriteItems {
     self.favoriteItems = WLOCStorage.shared.favorites;
+    self.recentItems = WLOCStorage.shared.recents;
     self.favCountLabel.text = [NSString stringWithFormat:ml("Saved Spots (%lu)", "收藏位置 (%lu)"), (unsigned long)self.favoriteItems.count];
     self.favClearButton.enabled = (self.favoriteItems.count > 0);
     [self.favoritesTable reloadData];
@@ -1267,7 +1392,8 @@ static BOOL wloc_contains_cjk(NSString *text) {
     } else {
         view.annotation = annotation;
     }
-    view.image = wloc_marker_image(self.pinCurrentlyActiveColor);
+    BOOL isActivePin = (annotation == self.activePinAnnotation) || self.pinCurrentlyActiveColor;
+    view.image = wloc_marker_image(isActivePin);
     view.centerOffset = CGPointZero;
     return view;
 }
@@ -1291,9 +1417,12 @@ static BOOL wloc_contains_cjk(NSString *text) {
         BOOL wasAwaitingReturn = s.awaitingRocketSetupReturn;
         s.awaitingRocketSetupReturn = NO;
         if (err) {
-            if ([err containsString:@"TLS"] || [err containsString:@"证书"]) {
+            BOOL isTLS = ([err containsString:@"TLS"] || [err containsString:@"证书"]);
+            BOOL isMITM = ([err containsString:@"HTTP"] || [err containsString:@"MITM"] || [err containsString:@"拦截"]);
+            s.lastBridgeErrorIsVPNOff = (!isTLS && !isMITM);
+            if (isTLS) {
                 s.lastBridgeShortReason = ml("TLS rejected · CA/rule", "证书被拒 · 查规则/CA");
-            } else if ([err containsString:@"HTTP"] || [err containsString:@"MITM"] || [err containsString:@"拦截"]) {
+            } else if (isMITM) {
                 s.lastBridgeShortReason = ml("Module/MITM off", "未启用模块/MITM");
             } else {
                 s.lastBridgeShortReason = ml("Shadowrocket VPN off", "未开启小火箭 VPN");
@@ -1304,7 +1433,9 @@ static BOOL wloc_contains_cjk(NSString *text) {
             }
             return;
         }
+        s.lastBridgeErrorIsVPNOff = NO;
         s.lastBridgeShortReason = nil;
+        WLOCStorage.shared.hasConnectedBridgeOnce = YES;
         [WLOCStorage.shared clearPendingRuleReboot];
         if (s.trustdStatus == WLOCRuleStatusUnlockedNeedReboot) {
             [s checkTrustdRuleStatusPresentingDecision:NO];
@@ -1345,6 +1476,12 @@ static BOOL wloc_contains_cjk(NSString *text) {
         if (!s) return;
         s.primaryActionButton.enabled = YES;
         if (success) {
+            [WLOCStorage.shared addRecentWithName:s.selectedName
+                                         latitude:s.selectedWGS.latitude
+                                        longitude:s.selectedWGS.longitude
+                                         accuracy:acc
+                                     randomRadius:rad];
+            [s updateFavoriteItems];
             NSString *msg = [NSString stringWithFormat:ml("Active: %.6f, %.6f", "已生效：%.6f, %.6f"),
                              s.selectedWGS.latitude, s.selectedWGS.longitude];
             [s setBridgeState:WLOCBridgeStateActive message:msg];
@@ -1572,17 +1709,6 @@ static BOOL wloc_contains_cjk(NSString *text) {
         [alert addAction:[UIAlertAction actionWithTitle:ml("Got It", "知道了")
                                                   style:UIAlertActionStyleDefault
                                                 handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:ml("Reboot Anyway", "仍要重启")
-                                                  style:UIAlertActionStyleDestructive
-                                                handler:^(UIAlertAction *action) {
-            (void)action;
-            __strong typeof(weakSelf) s = weakSelf;
-            if (s) {
-                [s presentPowerPromptWithTitle:ml("Reboot or Shut Down?", "重启或关机？")
-                                       message:ml("TrollStore and your saved rules will remain intact.",
-                                                  "巨魔与已保存的规则在重启后会完整保留。")];
-            }
-        }]];
         [alert addAction:[UIAlertAction actionWithTitle:ml("Open Full Logs", "查看完整日志")
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction *action) {
@@ -1658,6 +1784,20 @@ static BOOL wloc_contains_cjk(NSString *text) {
 - (void)rocketPrimaryAction {
     if (self.bridgeState == WLOCBridgeStateReady || self.bridgeState == WLOCBridgeStateActive) {
         [self launchPiPRefreshGuide];
+    } else if (self.bridgeState == WLOCBridgeStateOffline &&
+               self.lastBridgeErrorIsVPNOff &&
+               WLOCStorage.shared.hasConnectedBridgeOnce) {
+        self.awaitingRocketSetupReturn = YES;
+        [self showToast:ml("Connecting Shadowrocket VPN…", "正在拉起小火箭连接 VPN…")];
+        NSURL *connectURL = [NSURL URLWithString:@"shadowrocket://connect"];
+        NSURL *fallbackURL = [NSURL URLWithString:@"shadowrocket://"];
+        if ([UIApplication.sharedApplication canOpenURL:connectURL]) {
+            [UIApplication.sharedApplication openURL:connectURL options:@{} completionHandler:nil];
+        } else if ([UIApplication.sharedApplication canOpenURL:fallbackURL]) {
+            [UIApplication.sharedApplication openURL:fallbackURL options:@{} completionHandler:nil];
+        } else {
+            [self launchRocketSetupPiP];
+        }
     } else {
         [self launchRocketSetupPiP];
     }
@@ -1738,6 +1878,64 @@ static BOOL wloc_contains_cjk(NSString *text) {
         [self selectCoordinate:CLLocationCoordinate2DMake(lat, lon) name:ml("Manual Coordinate", "手动坐标") address:nil];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)searchTextChanged:(UITextField *)field {
+    NSString *trimmed = [field.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    if (trimmed.length == 0 || [trimmed containsString:@"http"] || [trimmed containsString:@","]) {
+        self.completerResults = @[];
+        self.searchResults = @[];
+        [self.searchDropdownTable reloadData];
+        self.searchDropdownContainer.hidden = YES;
+        return;
+    }
+    self.searchCompleter.queryFragment = trimmed;
+}
+
+- (void)completerDidUpdateResults:(MKLocalSearchCompleter *)completer {
+    NSArray<MKLocalSearchCompletion *> *raw = completer.results ?: @[];
+    NSUInteger limit = MIN(raw.count, (NSUInteger)6);
+    self.completerResults = (limit > 0) ? [raw subarrayWithRange:NSMakeRange(0, limit)] : @[];
+    self.searchResults = @[];
+    [self.searchDropdownTable reloadData];
+    self.searchDropdownContainer.hidden = (!self.searchField.isFirstResponder || self.completerResults.count == 0);
+}
+
+- (void)completer:(MKLocalSearchCompleter *)completer didFailWithError:(NSError *)error {
+    (void)completer;
+    (void)error;
+}
+
+- (void)resolveSearchCompletion:(MKLocalSearchCompletion *)completion {
+    [self.view endEditing:YES];
+    self.searchDropdownContainer.hidden = YES;
+    self.searchField.text = completion.title ?: @"";
+    MKLocalSearchRequest *req = [[MKLocalSearchRequest alloc] initWithCompletion:completion];
+    MKLocalSearch *search = [[MKLocalSearch alloc] initWithRequest:req];
+    __weak typeof(self) weakSelf = self;
+    [search startWithCompletionHandler:^(MKLocalSearchResponse *response, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            MKMapItem *first = (!error && response.mapItems.count > 0) ? response.mapItems.firstObject : nil;
+            if (first) {
+                WLOCSearchResult *r = [WLOCSearchResult new];
+                r.name = first.name ?: completion.title ?: ml("Target", "目标位置");
+                r.address = first.placemark.title ?: completion.subtitle ?: @"";
+                r.latitude = first.placemark.coordinate.latitude;
+                r.longitude = first.placemark.coordinate.longitude;
+                r.isPureWGS84 = NO;
+                [s applySearchResult:r];
+                return;
+            }
+            NSString *fallbackText = completion.title ?: @"";
+            if (wloc_contains_cjk(fallbackText)) {
+                [s fallbackGeocodeChineseQuery:fallbackText];
+            } else {
+                [s fallbackNominatimSearchQuery:fallbackText];
+            }
+        });
+    }];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -1903,6 +2101,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
 }
 
 - (void)presentSearchResults:(NSArray<WLOCSearchResult *> *)results {
+    self.completerResults = @[];
     if (results.count == 0) {
         [self showToast:ml("No results found", "未找到相关地点")];
         return;
@@ -1980,11 +2179,25 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
 #pragma mark - UITableViewDataSource / Delegate (Search Dropdown + Favorites Pane)
 
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
+    if (tableView == self.searchDropdownTable) return 1;
+    return (self.recentItems.count > 0) ? 2 : 1;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    if (tableView == self.searchDropdownTable) return nil;
+    if (section == 1 && self.recentItems.count > 0) {
+        return ml("Recent (5)", "最近使用 (5)");
+    }
+    return nil;
+}
+
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    (void)section;
     if (tableView == self.searchDropdownTable) {
+        if (self.completerResults.count > 0) return (NSInteger)self.completerResults.count;
         return (NSInteger)self.searchResults.count;
     }
+    if (section == 1) return (NSInteger)self.recentItems.count;
     return MAX((NSInteger)self.favoriteItems.count, 1);
 }
 
@@ -1995,6 +2208,15 @@ static BOOL wloc_contains_cjk(NSString *text) {
         if (!cell) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:sid];
             cell.backgroundColor = UIColor.clearColor;
+        }
+        if (self.completerResults.count > 0 && (NSUInteger)indexPath.row < self.completerResults.count) {
+            MKLocalSearchCompletion *comp = self.completerResults[(NSUInteger)indexPath.row];
+            cell.textLabel.text = comp.title ?: @"";
+            cell.textLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+            cell.detailTextLabel.text = comp.subtitle ?: @"";
+            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
+            return cell;
         }
         WLOCSearchResult *item = self.searchResults[(NSUInteger)indexPath.row];
         cell.textLabel.text = item.name ?: @"";
@@ -2013,7 +2235,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:fid];
         cell.backgroundColor = UIColor.clearColor;
     }
-    if (self.favoriteItems.count == 0) {
+    if (indexPath.section == 0 && self.favoriteItems.count == 0) {
         cell.textLabel.text = ml("No favorites yet", "暂无收藏位置");
         cell.textLabel.textColor = UIColor.secondaryLabelColor;
         cell.detailTextLabel.text = ml("Tap the star button in Locate to save a spot.", "在「定位」页点击五角星即可收藏。");
@@ -2023,7 +2245,8 @@ static BOOL wloc_contains_cjk(NSString *text) {
         return cell;
     }
 
-    WLOCFavorite *fav = self.favoriteItems[(NSUInteger)indexPath.row];
+    NSArray<WLOCFavorite *> *source = (indexPath.section == 1) ? self.recentItems : self.favoriteItems;
+    WLOCFavorite *fav = source[(NSUInteger)indexPath.row];
     WLOCActiveLocation *active = WLOCBridgeClient.shared.lastActive;
     BOOL isActive = active && fabs(active.latitude - fav.latitude) < 1e-4 && fabs(active.longitude - fav.longitude) < 1e-4;
     cell.textLabel.text = fav.name;
@@ -2039,14 +2262,14 @@ static BOOL wloc_contains_cjk(NSString *text) {
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    (void)indexPath;
-    return (tableView == self.favoritesTable && self.favoriteItems.count > 0);
+    return (tableView == self.favoritesTable && indexPath.section == 0 && self.favoriteItems.count > 0);
 }
 
 - (void)tableView:(UITableView *)tableView
 commitEditingStyle:(UITableViewCellEditingStyle)editingStyle
 forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView == self.favoritesTable &&
+        indexPath.section == 0 &&
         editingStyle == UITableViewCellEditingStyleDelete &&
         (NSUInteger)indexPath.row < self.favoriteItems.count) {
         [WLOCStorage.shared deleteFavoriteAtIndex:(NSUInteger)indexPath.row];
@@ -2058,11 +2281,18 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (tableView == self.searchDropdownTable) {
+        if (self.completerResults.count > 0 && (NSUInteger)indexPath.row < self.completerResults.count) {
+            [self resolveSearchCompletion:self.completerResults[(NSUInteger)indexPath.row]];
+            return;
+        }
         [self applySearchResult:self.searchResults[(NSUInteger)indexPath.row]];
         return;
     }
-    if (self.favoriteItems.count == 0) return;
-    WLOCFavorite *fav = self.favoriteItems[(NSUInteger)indexPath.row];
+    BOOL isRecent = (indexPath.section == 1);
+    if (!isRecent && self.favoriteItems.count == 0) return;
+    NSArray<WLOCFavorite *> *source = isRecent ? self.recentItems : self.favoriteItems;
+    if ((NSUInteger)indexPath.row >= source.count) return;
+    WLOCFavorite *fav = source[(NSUInteger)indexPath.row];
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:fav.name
                                                                    message:[NSString stringWithFormat:@"%.6f, %.6f", fav.latitude, fav.longitude]
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
@@ -2077,9 +2307,15 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
                                   randomRadius:fav.randomRadius
                                     completion:^(BOOL success, NSString *err) {
             if (success) {
+                [WLOCStorage.shared addRecentWithName:fav.name
+                                             latitude:fav.latitude
+                                            longitude:fav.longitude
+                                             accuracy:fav.accuracy
+                                         randomRadius:fav.randomRadius];
                 [s selectCoordinate:CLLocationCoordinate2DMake(fav.latitude, fav.longitude) name:fav.name address:nil];
+                [s updateFavoriteItems];
                 [s setBridgeState:WLOCBridgeStateActive message:[NSString stringWithFormat:ml("Active: %.6f, %.6f", "已生效：%.6f, %.6f"), fav.latitude, fav.longitude]];
-                [s showToast:ml("Applied favorite spot", "已切换到收藏位置")];
+                [s showToast:ml("Applied spot", "已切换到该位置")];
             } else {
                 [s showAlert:ml("Save Failed", "写入失败") message:err ?: @""];
             }
@@ -2091,12 +2327,14 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
         self.modeSegment.selectedSegmentIndex = 0;
         [self modeSegmentChanged];
     }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:ml("Delete", "删除") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        (void)action;
-        [WLOCStorage.shared deleteFavoriteAtIndex:(NSUInteger)indexPath.row];
-        [self updateFavoriteItems];
-        [self updateLocatePane];
-    }]];
+    if (!isRecent) {
+        [sheet addAction:[UIAlertAction actionWithTitle:ml("Delete", "删除") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+            (void)action;
+            [WLOCStorage.shared deleteFavoriteAtIndex:(NSUInteger)indexPath.row];
+            [self updateFavoriteItems];
+            [self updateLocatePane];
+        }]];
+    }
     [sheet addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
     [self presentViewController:sheet animated:YES completion:nil];
 }

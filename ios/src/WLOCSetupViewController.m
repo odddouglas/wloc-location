@@ -20,8 +20,6 @@ static NSString *sl(const char *en, const char *zh) {
 @property(nonatomic, strong, nullable) WLOCRuleDiagnosis *lastDiagnosis;
 @property(nonatomic, strong) UITextView *logView;
 @property(nonatomic, strong) UILabel *bridgeStatusLabel;
-@property(nonatomic, strong) UISwitch *chinaConvertSwitch;
-@property(nonatomic, strong) UISwitch *autoPiPSwitch;
 @end
 
 @implementation WLOCSetupViewController
@@ -180,60 +178,22 @@ static NSString *sl(const char *en, const char *zh) {
     UIView *rocketCard = [self makeCard:sl("2. Shadowrocket Pairing", "2. 小火箭联动配置")
                                   views:@[setupPipBtn, self.bridgeStatusLabel, utilRow]];
 
-    /* 3. Preferences card */
-    UILabel *gcjLabel = [UILabel new];
-    gcjLabel.text = sl("China MapKit GCJ-02 → WGS-84", "大陆 Apple 地图自动 GCJ-02 → WGS-84");
-    gcjLabel.font = [UIFont systemFontOfSize:14];
-    gcjLabel.numberOfLines = 0;
-
-    self.chinaConvertSwitch = [UISwitch new];
-    self.chinaConvertSwitch.on = WLOCStorage.shared.autoConvertChinaMapTap;
-    [self.chinaConvertSwitch addTarget:self action:@selector(chinaToggleChanged) forControlEvents:UIControlEventValueChanged];
-
-    UIStackView *gcjRow = [[UIStackView alloc] initWithArrangedSubviews:@[gcjLabel, self.chinaConvertSwitch]];
-    gcjRow.axis = UILayoutConstraintAxisHorizontal;
-    gcjRow.alignment = UIStackViewAlignmentCenter;
-    gcjRow.spacing = 8;
-
-    UILabel *pipLabel = [UILabel new];
-    pipLabel.text = sl("Auto-launch PiP guide on Save/Clear", "写入或清除后自动弹出小窗指引");
-    pipLabel.font = [UIFont systemFontOfSize:14];
-    pipLabel.numberOfLines = 0;
-
-    self.autoPiPSwitch = [UISwitch new];
-    self.autoPiPSwitch.on = WLOCStorage.shared.autoShowPiPOnApply;
-    [self.autoPiPSwitch addTarget:self action:@selector(autoPiPToggleChanged) forControlEvents:UIControlEventValueChanged];
-
-    UIStackView *pipRow = [[UIStackView alloc] initWithArrangedSubviews:@[pipLabel, self.autoPiPSwitch]];
-    pipRow.axis = UILayoutConstraintAxisHorizontal;
-    pipRow.alignment = UIStackViewAlignmentCenter;
-    pipRow.spacing = 8;
-
-    UIButton *locSettingsBtn = [self tintedBtn:sl("PiP Guide & Location Services", "小窗指引并打开「定位服务」")
-                                         color:UIColor.systemBlueColor
-                                        action:@selector(openLocationSettings)];
-
-    UIView *prefCard = [self makeCard:sl("3. Preferences", "3. 偏好与快捷入口")
-                                views:@[gcjRow, pipRow, locSettingsBtn]];
-
-    /* 4. Checklist card */
+    /* 3. Setup checklist card (updated to merged wloc.module & real Shadowrocket path) */
     UILabel *checklist = [UILabel new];
     checklist.font = [UIFont systemFontOfSize:13];
     checklist.textColor = UIColor.secondaryLabelColor;
     checklist.numberOfLines = 0;
     checklist.text = sl(
         "1) Remove trustd rule above and fully REBOOT iPhone.\n"
-        "2) In Shadowrocket, subscribe to wloc.module.\n"
-        "3) Enable HTTPS Decryption (MITM) and trust Shadowrocket CA in Settings -> General -> About -> Certificate Trust Settings.\n"
-        "4) Subscribe to wloc-anti-update.module (or paste the 3 REJECT rules) to block silent asset updates.",
+        "2) In Shadowrocket: Config → Module → + → paste wloc.module (anti-update rules are already included).\n"
+        "3) Config → default.conf (ⓘ) → HTTPS Decryption ON → install CA in Settings → General → VPN & Device Management, then trust it in About → Certificate Trust Settings.",
         "1）先在上方移除 trustd 规则并「完整重启」手机。\n"
-        "2）在小火箭中订阅 wloc.module。\n"
-        "3）开启 HTTPS 解密（MITM），并在 设置 -> 通用 -> 关于本机 -> 证书信任设置 中信任小火箭 CA。\n"
-        "4）订阅 wloc-anti-update.module（或粘贴 3 条 REJECT 规则），防止信任资产静默热更。");
+        "2）在 Shadowrocket：Config → Module → + → 粘贴订阅 wloc.module（已内置防热更规则）。\n"
+        "3）Config → default.conf (ⓘ) → 开启 HTTPS Decryption → 在「VPN 与设备管理」安装 CA，并在「关于本机 → 证书信任设置」完全信任。");
 
     UIView *guideCard = [self makeCard:sl("Setup Checklist", "使用步骤") views:@[checklist]];
 
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[trustdCard, rocketCard, prefCard, guideCard]];
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[trustdCard, rocketCard, guideCard]];
     content.axis = UILayoutConstraintAxisVertical;
     content.spacing = 12;
     content.translatesAutoresizingMaskIntoConstraints = NO;
@@ -252,19 +212,6 @@ static NSString *sl(const char *en, const char *zh) {
         [content.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-12],
         [content.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-24]
     ]];
-}
-
-- (void)chinaToggleChanged {
-    WLOCStorage.shared.autoConvertChinaMapTap = self.chinaConvertSwitch.isOn;
-}
-
-- (void)autoPiPToggleChanged {
-    WLOCStorage.shared.autoShowPiPOnApply = self.autoPiPSwitch.isOn;
-}
-
-- (void)openLocationSettings {
-    WLOCPiPGuideMode mode = WLOCBridgeClient.shared.lastActive ? WLOCPiPGuideModeApply : WLOCPiPGuideModeRestore;
-    [WLOCPiPGuideManager.shared startGuideWithMode:mode targetName:nil openLocationSettings:YES];
 }
 
 - (void)showAlert:(NSString *)title message:(NSString *)message {
@@ -337,17 +284,9 @@ static NSString *sl(const char *en, const char *zh) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:diag.summaryTitle
                                                                        message:diag.summaryDetail
                                                                 preferredStyle:UIAlertControllerStyleAlert];
-        __weak typeof(self) weakSelf = self;
         [alert addAction:[UIAlertAction actionWithTitle:sl("Got It", "知道了")
                                                   style:UIAlertActionStyleDefault
                                                 handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:sl("Reboot Anyway", "仍要重启")
-                                                  style:UIAlertActionStyleDestructive
-                                                handler:^(UIAlertAction *action) {
-            (void)action;
-            __strong typeof(weakSelf) s = weakSelf;
-            if (s) [s promptRebootNow];
-        }]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }

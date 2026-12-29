@@ -4,6 +4,8 @@
 #include <time.h>
 
 static NSString *const kFavoritesKey = @"wloc_favorites_v1";
+static NSString *const kRecentsKey = @"wloc_recents_v1";
+static NSString *const kHasConnectedBridgeOnceKey = @"wloc_has_connected_bridge_once";
 static NSString *const kAutoConvertKey = @"wloc_auto_convert_china_map_tap";
 static NSString *const kLastAccuracyKey = @"wloc_last_accuracy";
 static NSString *const kLastRadiusKey = @"wloc_last_random_radius";
@@ -74,7 +76,8 @@ static int64_t wloc_device_boot_time_sec(void) {
             kLastAccuracyKey: @25,
             kLastRadiusKey: @0,
             kMapLayerKey: @0,
-            kAutoShowPiPKey: @YES
+            kAutoShowPiPKey: @YES,
+            kHasConnectedBridgeOnceKey: @NO
         }];
     }
     return self;
@@ -124,6 +127,14 @@ static int64_t wloc_device_boot_time_sec(void) {
 
 - (void)setAutoShowPiPOnApply:(BOOL)autoShowPiPOnApply {
     [NSUserDefaults.standardUserDefaults setBool:autoShowPiPOnApply forKey:kAutoShowPiPKey];
+}
+
+- (BOOL)hasConnectedBridgeOnce {
+    return [NSUserDefaults.standardUserDefaults boolForKey:kHasConnectedBridgeOnceKey];
+}
+
+- (void)setHasConnectedBridgeOnce:(BOOL)hasConnectedBridgeOnce {
+    [NSUserDefaults.standardUserDefaults setBool:hasConnectedBridgeOnce forKey:kHasConnectedBridgeOnceKey];
 }
 
 - (NSArray<WLOCFavorite *> *)favorites {
@@ -197,6 +208,54 @@ static int64_t wloc_device_boot_time_sec(void) {
 
 - (void)clearFavorites {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kFavoritesKey];
+}
+
+- (NSArray<WLOCFavorite *> *)recents {
+    NSArray *raw = [NSUserDefaults.standardUserDefaults arrayForKey:kRecentsKey];
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<WLOCFavorite *> *result = [NSMutableArray arrayWithCapacity:raw.count];
+    for (id item in raw) {
+        WLOCFavorite *entry = [WLOCFavorite fromDictionary:item];
+        if (entry) [result addObject:entry];
+    }
+    return result;
+}
+
+- (void)addRecentWithName:(NSString *)name
+                 latitude:(double)latitude
+                longitude:(double)longitude
+                 accuracy:(NSInteger)accuracy
+             randomRadius:(NSInteger)randomRadius {
+    NSMutableArray<WLOCFavorite *> *list = [self.recents mutableCopy];
+    for (NSInteger i = (NSInteger)list.count - 1; i >= 0; i--) {
+        WLOCFavorite *item = list[(NSUInteger)i];
+        if (fabs(item.latitude - latitude) < 1e-4 && fabs(item.longitude - longitude) < 1e-4) {
+            [list removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
+    WLOCFavorite *entry = [WLOCFavorite new];
+    entry.identifier = NSUUID.UUID.UUIDString;
+    NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length > 30) trimmed = [trimmed substringToIndex:30];
+    entry.name = trimmed.length > 0 ? trimmed : [NSString stringWithFormat:@"%.4f, %.4f", latitude, longitude];
+    entry.latitude = latitude;
+    entry.longitude = longitude;
+    entry.accuracy = MAX(1, accuracy);
+    entry.randomRadius = MAX(0, randomRadius);
+    entry.createdAt = NSDate.date.timeIntervalSince1970;
+    [list insertObject:entry atIndex:0];
+    while (list.count > 5) {
+        [list removeLastObject];
+    }
+    NSMutableArray<NSDictionary *> *raw = [NSMutableArray arrayWithCapacity:list.count];
+    for (WLOCFavorite *item in list) {
+        [raw addObject:[item toDictionary]];
+    }
+    [NSUserDefaults.standardUserDefaults setObject:raw forKey:kRecentsKey];
+}
+
+- (void)clearRecents {
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:kRecentsKey];
 }
 
 - (void)markRuleModifiedWithAction:(NSString *)action {

@@ -23,6 +23,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) NSInteger lastRandomRadius;
 @property(nonatomic) NSInteger mapLayerIndex;
 @property(nonatomic) BOOL autoShowPiPOnApply;
+@property(nonatomic) BOOL hasConnectedBridgeOnce;
 
 - (NSArray<WLOCFavorite *> *)favorites;
 - (BOOL)isFavoritedAtLatitude:(double)latitude longitude:(double)longitude;
@@ -34,6 +35,14 @@ NS_ASSUME_NONNULL_BEGIN
                randomRadius:(NSInteger)randomRadius;
 - (void)deleteFavoriteAtIndex:(NSUInteger)index;
 - (void)clearFavorites;
+
+- (NSArray<WLOCFavorite *> *)recents;
+- (void)addRecentWithName:(NSString *)name
+                 latitude:(double)latitude
+                longitude:(double)longitude
+                 accuracy:(NSInteger)accuracy
+             randomRadius:(NSInteger)randomRadius;
+- (void)clearRecents;
 
 - (void)markRuleModifiedWithAction:(NSString *)action;
 - (nullable NSString *)pendingRuleRebootAction;

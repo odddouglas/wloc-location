@@ -29,6 +29,7 @@ objc_sources=(
     WLOCRootRunner.m
     WLOCStorage.m
     WLOCBridgeClient.m
+    WLOCPiPGuideManager.m
     WLOCMapViewController.m
     WLOCSetupViewController.m
     main.m
@@ -51,6 +52,7 @@ done
     -syslibroot "$sdk" -o "$bundle/wloc" "${objects[@]}" \
     -framework UIKit -framework Foundation -framework CoreGraphics -framework MapKit \
     -framework CoreLocation -framework Security -framework CoreFoundation \
+    -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreVideo \
     -lsqlite3 -lSystem -lobjc
 
 cp Info.plist "$bundle/Info.plist"

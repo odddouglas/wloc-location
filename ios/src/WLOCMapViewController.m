@@ -1,6 +1,7 @@
 #import "WLOCMapViewController.h"
 #import <MapKit/MapKit.h>
 #import "WLOCBridgeClient.h"
+#import "WLOCPiPGuideManager.h"
 #import "WLOCSetupViewController.h"
 #import "WLOCStorage.h"
 #include "coords.h"
@@ -173,6 +174,7 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     [self buildTopOverlays];
     [self buildBottomCard];
     [self buildToast];
+    [WLOCPiPGuideManager.shared attachToHostView:self.view];
 
     [self applyMapLayer:WLOCStorage.shared.mapLayerIndex];
     [self updateFavoriteItems];
@@ -639,14 +641,14 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     [self.stopButton.heightAnchor constraintEqualToConstant:38].active = YES;
 
     UIButtonConfiguration *refCfg = [UIButtonConfiguration tintedButtonConfiguration];
-    refCfg.title = ml("Refresh GPS", "刷新定位");
+    refCfg.title = ml("PiP Refresh", "小窗刷新");
     refCfg.baseBackgroundColor = UIColor.systemGrayColor;
     refCfg.baseForegroundColor = UIColor.labelColor;
     refCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    refCfg.image = [UIImage systemImageNamed:@"arrow.clockwise" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]];
+    refCfg.image = [UIImage systemImageNamed:@"pip.enter" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]];
     refCfg.imagePadding = 5;
     self.refreshLocButton = [UIButton buttonWithConfiguration:refCfg primaryAction:nil];
-    [self.refreshLocButton addTarget:self action:@selector(openLocationSettings) forControlEvents:UIControlEventTouchUpInside];
+    [self.refreshLocButton addTarget:self action:@selector(launchPiPRefreshGuide) forControlEvents:UIControlEventTouchUpInside];
     [self.refreshLocButton.heightAnchor constraintEqualToConstant:38].active = YES;
 
     self.activeSecondaryRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.stopButton, self.refreshLocButton]];
@@ -735,6 +737,8 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     row2.distribution = UIStackViewDistributionFillEqually;
     row2.spacing = 8;
 
+    UIButton *pipBtn = [self softCapsuleButton:ml("PiP Refresh Guide", "画中画小窗刷新指引") symbol:@"pip.enter" color:UIColor.systemBlueColor action:@selector(launchPiPRefreshGuide)];
+
     UIButton *manageBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     [manageBtn setTitle:ml("Manage trustd rules & full logs →", "管理 trustd 规则与完整诊断日志 →") forState:UIControlStateNormal];
     manageBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
@@ -742,7 +746,7 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     [manageBtn addTarget:self action:@selector(openSetupSheet) forControlEvents:UIControlEventTouchUpInside];
     [manageBtn.heightAnchor constraintEqualToConstant:30].active = YES;
 
-    UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[self.rocketStatusLabel, row1, row2, manageBtn]];
+    UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[self.rocketStatusLabel, row1, row2, pipBtn, manageBtn]];
     pane.axis = UILayoutConstraintAxisVertical;
     pane.spacing = 10;
     return pane;
@@ -1067,7 +1071,13 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
             NSString *msg = [NSString stringWithFormat:ml("Active: %.6f, %.6f", "已生效：%.6f, %.6f"),
                              s.selectedWGS.latitude, s.selectedWGS.longitude];
             [s setBridgeState:WLOCBridgeStateActive message:msg];
-            [s showToast:ml("Saved to Shadowrocket · Open Maps to verify", "已写入小火箭 · 打开地图或切换定位即可生效")];
+            if (WLOCStorage.shared.autoShowPiPOnApply) {
+                [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeApply
+                                                    targetName:s.selectedName
+                                          openLocationSettings:YES];
+            } else {
+                [s showToast:ml("Saved · Tap PiP Refresh for floating guide", "已写入小火箭 · 可点「小窗刷新」弹出指引")];
+            }
         } else {
             [s setBridgeState:WLOCBridgeStateOffline message:err];
             [s showAlert:ml("Save Failed", "写入失败") message:err ?: @""];
@@ -1092,7 +1102,13 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
             s.stopButton.enabled = YES;
             if (success) {
                 [s setBridgeState:WLOCBridgeStateReady message:ml("Bridge OK · Pass-through (real GPS)", "桥接正常 · 透传真实定位")];
-                [s showToast:ml("Restored pass-through mode", "已恢复透传真实定位")];
+                if (WLOCStorage.shared.autoShowPiPOnApply) {
+                    [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeRestore
+                                                        targetName:nil
+                                              openLocationSettings:YES];
+                } else {
+                    [s showToast:ml("Restored pass-through mode", "已恢复透传真实定位")];
+                }
             } else {
                 [s showAlert:ml("Restore Failed", "恢复失败") message:err ?: @""];
             }
@@ -1196,6 +1212,13 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)launchPiPRefreshGuide {
+    WLOCPiPGuideMode mode = WLOCBridgeClient.shared.lastActive ? WLOCPiPGuideModeApply : WLOCPiPGuideModeRestore;
+    [WLOCPiPGuideManager.shared startGuideWithMode:mode
+                                        targetName:self.selectedName
+                              openLocationSettings:YES];
 }
 
 - (void)openLocationSettings {

@@ -1,5 +1,6 @@
 #import "WLOCSetupViewController.h"
 #import "WLOCBridgeClient.h"
+#import "WLOCPiPGuideManager.h"
 #import "WLOCRootRunner.h"
 #import "WLOCStorage.h"
 #include "localization.h"
@@ -20,6 +21,7 @@ static NSString *sl(const char *en, const char *zh) {
 @property(nonatomic, strong) UITextView *logView;
 @property(nonatomic, strong) UILabel *bridgeStatusLabel;
 @property(nonatomic, strong) UISwitch *chinaConvertSwitch;
+@property(nonatomic, strong) UISwitch *autoPiPSwitch;
 @end
 
 @implementation WLOCSetupViewController
@@ -164,12 +166,26 @@ static NSString *sl(const char *en, const char *zh) {
     gcjRow.alignment = UIStackViewAlignmentCenter;
     gcjRow.spacing = 8;
 
-    UIButton *locSettingsBtn = [self tintedBtn:sl("Open System Location Services", "一键打开系统「定位服务」")
+    UILabel *pipLabel = [UILabel new];
+    pipLabel.text = sl("Auto-launch PiP guide on Save/Clear", "写入或清除后自动弹出小窗指引");
+    pipLabel.font = [UIFont systemFontOfSize:14];
+    pipLabel.numberOfLines = 0;
+
+    self.autoPiPSwitch = [UISwitch new];
+    self.autoPiPSwitch.on = WLOCStorage.shared.autoShowPiPOnApply;
+    [self.autoPiPSwitch addTarget:self action:@selector(autoPiPToggleChanged) forControlEvents:UIControlEventValueChanged];
+
+    UIStackView *pipRow = [[UIStackView alloc] initWithArrangedSubviews:@[pipLabel, self.autoPiPSwitch]];
+    pipRow.axis = UILayoutConstraintAxisHorizontal;
+    pipRow.alignment = UIStackViewAlignmentCenter;
+    pipRow.spacing = 8;
+
+    UIButton *locSettingsBtn = [self tintedBtn:sl("PiP Guide & Location Services", "小窗指引并打开「定位服务」")
                                          color:UIColor.systemBlueColor
                                         action:@selector(openLocationSettings)];
 
     UIView *prefCard = [self makeCard:sl("3. Preferences", "3. 偏好与快捷入口")
-                                views:@[gcjRow, locSettingsBtn]];
+                                views:@[gcjRow, pipRow, locSettingsBtn]];
 
     /* 4. Checklist card */
     UILabel *checklist = [UILabel new];
@@ -213,14 +229,13 @@ static NSString *sl(const char *en, const char *zh) {
     WLOCStorage.shared.autoConvertChinaMapTap = self.chinaConvertSwitch.isOn;
 }
 
+- (void)autoPiPToggleChanged {
+    WLOCStorage.shared.autoShowPiPOnApply = self.autoPiPSwitch.isOn;
+}
+
 - (void)openLocationSettings {
-    NSURL *deep = [NSURL URLWithString:@"App-Prefs:root=Privacy&path=LOCATION"];
-    [UIApplication.sharedApplication openURL:deep options:@{} completionHandler:^(BOOL success) {
-        if (!success) {
-            NSURL *fallback = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
-            [UIApplication.sharedApplication openURL:fallback options:@{} completionHandler:nil];
-        }
-    }];
+    WLOCPiPGuideMode mode = WLOCBridgeClient.shared.lastActive ? WLOCPiPGuideModeApply : WLOCPiPGuideModeRestore;
+    [WLOCPiPGuideManager.shared startGuideWithMode:mode targetName:nil openLocationSettings:YES];
 }
 
 - (void)showAlert:(NSString *)title message:(NSString *)message {

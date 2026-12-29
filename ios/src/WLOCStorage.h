@@ -22,6 +22,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) NSInteger lastAccuracy;
 @property(nonatomic) NSInteger lastRandomRadius;
 @property(nonatomic) NSInteger mapLayerIndex;
+@property(nonatomic) BOOL autoShowPiPOnApply;
 
 - (NSArray<WLOCFavorite *> *)favorites;
 - (BOOL)isFavoritedAtLatitude:(double)latitude longitude:(double)longitude;

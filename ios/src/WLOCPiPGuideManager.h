@@ -1,0 +1,24 @@
+#import <UIKit/UIKit.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+typedef NS_ENUM(NSInteger, WLOCPiPGuideMode) {
+    WLOCPiPGuideModeApply = 0,
+    WLOCPiPGuideModeRestore
+};
+
+@interface WLOCPiPGuideManager : NSObject
+
++ (instancetype)shared;
+
+- (void)attachToHostView:(UIView *)hostView;
+- (BOOL)isSupported;
+- (BOOL)isActive;
+- (void)startGuideWithMode:(WLOCPiPGuideMode)mode
+                targetName:(nullable NSString *)targetName
+      openLocationSettings:(BOOL)openSettings;
+- (void)stopGuide;
+
+@end
+
+NS_ASSUME_NONNULL_END

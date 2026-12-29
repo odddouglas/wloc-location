@@ -6,6 +6,7 @@ static NSString *const kAutoConvertKey = @"wloc_auto_convert_china_map_tap";
 static NSString *const kLastAccuracyKey = @"wloc_last_accuracy";
 static NSString *const kLastRadiusKey = @"wloc_last_random_radius";
 static NSString *const kMapLayerKey = @"wloc_map_layer_index";
+static NSString *const kAutoShowPiPKey = @"wloc_auto_show_pip_on_apply";
 
 @implementation WLOCFavorite
 
@@ -57,7 +58,8 @@ static NSString *const kMapLayerKey = @"wloc_map_layer_index";
             kAutoConvertKey: @YES,
             kLastAccuracyKey: @25,
             kLastRadiusKey: @0,
-            kMapLayerKey: @0
+            kMapLayerKey: @0,
+            kAutoShowPiPKey: @NO
         }];
     }
     return self;
@@ -99,6 +101,14 @@ static NSString *const kMapLayerKey = @"wloc_map_layer_index";
 - (void)setMapLayerIndex:(NSInteger)mapLayerIndex {
     NSInteger clamped = MAX(0, MIN(4, mapLayerIndex));
     [NSUserDefaults.standardUserDefaults setInteger:clamped forKey:kMapLayerKey];
+}
+
+- (BOOL)autoShowPiPOnApply {
+    return [NSUserDefaults.standardUserDefaults boolForKey:kAutoShowPiPKey];
+}
+
+- (void)setAutoShowPiPOnApply:(BOOL)autoShowPiPOnApply {
+    [NSUserDefaults.standardUserDefaults setBool:autoShowPiPOnApply forKey:kAutoShowPiPKey];
 }
 
 - (NSArray<WLOCFavorite *> *)favorites {

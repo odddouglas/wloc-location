@@ -1,5 +1,5 @@
-#!name=WLOC 阻止信任资产热更
-#!desc=拦截 Apple PKITrustSupplementals 后台资产下发，防止 trustd 重写 gs-loc 证书固定规则 (Shadowrocket)
+#!name=WLOC Anti-Update
+#!desc=Block Apple PKITrustSupplementals background asset updates to prevent trustd from rewriting gs-loc pinning rules (Shadowrocket)
 #!author=odddouglas
 #!homepage=https://github.com/odddouglas/wloc-location
 #!icon=https://raw.githubusercontent.com/odddouglas/wloc-location/refs/heads/main/wloc.jpg

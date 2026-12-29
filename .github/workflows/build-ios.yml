@@ -31,7 +31,7 @@ jobs:
         run: cd worker && npm ci && node --test test/*.test.mjs
 
   build-ios:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 20
     outputs:
       artifact: ${{ steps.version.outputs.artifact }}

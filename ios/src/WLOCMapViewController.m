@@ -724,15 +724,15 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
 
     UIButton *testBtn = [self softCapsuleButton:ml("Test Bridge", "测试桥接") symbol:@"bolt.horizontal" color:UIColor.systemGreenColor action:@selector(refreshActiveLocation)];
     UIButton *openBtn = [self softCapsuleButton:ml("Open App", "打开小火箭") symbol:@"arrow.up.right.square" color:UIColor.systemTealColor action:@selector(openShadowrocket)];
-    UIButton *modBtn = [self softCapsuleButton:ml("WLOC Module", "复制主模块") symbol:@"doc.on.doc" color:UIColor.systemBlueColor action:@selector(copyWLOCModule)];
-    UIButton *antiBtn = [self softCapsuleButton:ml("Anti-Update", "复制防热更") symbol:@"shield" color:UIColor.systemIndigoColor action:@selector(copyAntiUpdateModule)];
+    UIButton *modBtn = [self softCapsuleButton:ml("Copy Module", "复制主模块") symbol:@"doc.on.doc" color:UIColor.systemBlueColor action:@selector(copyWLOCModule)];
+    UIButton *setupPipBtn = [self softCapsuleButton:ml("Setup PiP", "配置小窗指引") symbol:@"list.bullet.rectangle" color:UIColor.systemIndigoColor action:@selector(launchRocketSetupPiP)];
 
     UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[testBtn, openBtn]];
     row1.axis = UILayoutConstraintAxisHorizontal;
     row1.distribution = UIStackViewDistributionFillEqually;
     row1.spacing = 8;
 
-    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[modBtn, antiBtn]];
+    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[modBtn, setupPipBtn]];
     row2.axis = UILayoutConstraintAxisHorizontal;
     row2.distribution = UIStackViewDistributionFillEqually;
     row2.spacing = 8;
@@ -1212,6 +1212,12 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:vc];
     nav.modalPresentationStyle = UIModalPresentationPageSheet;
     [self presentViewController:nav animated:YES completion:nil];
+}
+
+- (void)launchRocketSetupPiP {
+    UIPasteboard.generalPasteboard.string = kWLOCModuleURL;
+    [self showToast:ml("Module URL copied · Starting Setup PiP", "已复制模块链接 · 正在打开配置小窗")];
+    [WLOCPiPGuideManager.shared startRocketSetupGuideAndOpenShadowrocket:YES];
 }
 
 - (void)launchPiPRefreshGuide {

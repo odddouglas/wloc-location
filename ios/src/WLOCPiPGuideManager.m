@@ -6,10 +6,11 @@
 #include "localization.h"
 
 static const int kPiPWidth = 560;
-static const int kPiPHeight = 240;
+static const int kPiPHeight = 280;
 static const NSInteger kStep1EndSec = 3;
 static const NSInteger kStep2EndSec = 10; /* 7-second cache flush countdown */
 static const NSInteger kAutoStopSec = 23;
+static const NSInteger kSetupAutoStopSec = 300; /* 5 min */
 
 static NSString *pl(const char *en, const char *zh) {
     return [NSString stringWithUTF8String:wloc_text(en, zh)];
@@ -23,6 +24,13 @@ static void wloc_open_location_settings(void) {
             [UIApplication.sharedApplication openURL:fallback options:@{} completionHandler:nil];
         }
     }];
+}
+
+static void wloc_open_shadowrocket_app(void) {
+    NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
+    if ([UIApplication.sharedApplication canOpenURL:url]) {
+        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    }
 }
 
 @interface WLOCSampleBufferView : UIView
@@ -47,10 +55,13 @@ static void wloc_open_location_settings(void) {
 @property(nonatomic, strong, nullable) NSTimer *countdownTimer;
 @property(nonatomic, strong, nullable) NSTimer *startRetryTimer;
 @property(nonatomic) BOOL pipActive;
-@property(nonatomic) BOOL pendingOpenSettings;
-@property(nonatomic) BOOL openedSettingsOnce;
+@property(nonatomic) BOOL pendingOpenTarget;
+@property(nonatomic) BOOL openedTargetOnce;
+@property(nonatomic) BOOL openShadowrocketMode;
 @property(nonatomic) NSInteger startRetriesLeft;
 @property(nonatomic) NSInteger elapsedSeconds;
+@property(nonatomic) NSInteger setupStepIndex;
+@property(nonatomic) CFAbsoluteTime pipStartedAt;
 @property(nonatomic) WLOCPiPGuideMode currentMode;
 @property(nonatomic, copy) NSString *currentTargetName;
 @end
@@ -105,7 +116,7 @@ static void wloc_open_location_settings(void) {
     [hostView addSubview:sv];
     self.sourceView = sv;
 
-    [self enqueueFrameForElapsed:0];
+    [self enqueueCurrentFrame];
 
     AVPictureInPictureControllerContentSource *source =
         [[AVPictureInPictureControllerContentSource alloc]
@@ -133,11 +144,23 @@ static void wloc_open_location_settings(void) {
                                        error:nil];
 }
 
-- (void)startGuideWithMode:(WLOCPiPGuideMode)mode
-                targetName:(nullable NSString *)targetName
-      openLocationSettings:(BOOL)openSettings {
+- (void)openPendingTargetApp {
+    if (self.openShadowrocketMode) {
+        wloc_open_shadowrocket_app();
+    } else {
+        wloc_open_location_settings();
+    }
+}
+
+- (void)startInternalWithMode:(WLOCPiPGuideMode)mode
+                   targetName:(nullable NSString *)targetName
+                   openTarget:(BOOL)openTarget
+             openShadowrocket:(BOOL)openRocket {
     if (![self isSupported] || !self.pipController || !self.sourceView) {
-        if (openSettings) wloc_open_location_settings();
+        if (openTarget) {
+            if (openRocket) wloc_open_shadowrocket_app();
+            else wloc_open_location_settings();
+        }
         return;
     }
 
@@ -145,24 +168,27 @@ static void wloc_open_location_settings(void) {
     self.currentMode = mode;
     self.currentTargetName = targetName ?: @"";
     self.elapsedSeconds = 0;
-    self.pendingOpenSettings = openSettings;
-    self.openedSettingsOnce = NO;
+    self.setupStepIndex = 0;
+    self.pendingOpenTarget = openTarget;
+    self.openShadowrocketMode = openRocket;
+    self.openedTargetOnce = NO;
 
     [self activateAudioSession];
-    [self enqueueFrameForElapsed:0];
+    [self enqueueCurrentFrame];
 
     if (self.pipController.isPictureInPictureActive) {
-        [self startCountdownTimer];
-        if (openSettings) {
-            self.openedSettingsOnce = YES;
-            wloc_open_location_settings();
+        self.pipStartedAt = CFAbsoluteTimeGetCurrent();
+        [self startTimer];
+        if (openTarget) {
+            self.openedTargetOnce = YES;
+            [self openPendingTargetApp];
         }
         return;
     }
 
     if (self.pipController.isPictureInPicturePossible) {
         [self.pipController startPictureInPicture];
-        [self startCountdownTimer];
+        [self startTimer];
         return;
     }
 
@@ -175,12 +201,12 @@ static void wloc_open_location_settings(void) {
             [timer invalidate];
             return;
         }
-        [s enqueueFrameForElapsed:0];
+        [s enqueueCurrentFrame];
         if (s.pipController.isPictureInPicturePossible) {
             [timer invalidate];
             s.startRetryTimer = nil;
             [s.pipController startPictureInPicture];
-            [s startCountdownTimer];
+            [s startTimer];
             return;
         }
         s.startRetriesLeft--;
@@ -188,27 +214,48 @@ static void wloc_open_location_settings(void) {
             [timer invalidate];
             s.startRetryTimer = nil;
             [s deactivateAudioSession];
-            if (s.pendingOpenSettings && !s.openedSettingsOnce) {
-                s.openedSettingsOnce = YES;
-                wloc_open_location_settings();
+            if (s.pendingOpenTarget && !s.openedTargetOnce) {
+                s.openedTargetOnce = YES;
+                [s openPendingTargetApp];
             }
         }
     }];
     [NSRunLoop.mainRunLoop addTimer:self.startRetryTimer forMode:NSRunLoopCommonModes];
 }
 
-- (void)startCountdownTimer {
+- (void)startGuideWithMode:(WLOCPiPGuideMode)mode
+                targetName:(nullable NSString *)targetName
+      openLocationSettings:(BOOL)openSettings {
+    [self startInternalWithMode:mode
+                     targetName:targetName
+                     openTarget:openSettings
+               openShadowrocket:(mode == WLOCPiPGuideModeRocketSetup)];
+}
+
+- (void)startRocketSetupGuideAndOpenShadowrocket:(BOOL)openShadowrocket {
+    [self startInternalWithMode:WLOCPiPGuideModeRocketSetup
+                     targetName:nil
+                     openTarget:openShadowrocket
+               openShadowrocket:YES];
+}
+
+- (void)startTimer {
     [self.countdownTimer invalidate];
+    BOOL isSetup = (self.currentMode == WLOCPiPGuideModeRocketSetup);
+    NSTimeInterval interval = isSetup ? 5.0 : 1.0;
+    NSInteger step = isSetup ? 5 : 1;
+    NSInteger maxSec = isSetup ? kSetupAutoStopSec : kAutoStopSec;
+
     __weak typeof(self) weakSelf = self;
-    self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+    self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) {
             [timer invalidate];
             return;
         }
-        s.elapsedSeconds++;
-        [s enqueueFrameForElapsed:s.elapsedSeconds];
-        if (s.elapsedSeconds >= kAutoStopSec) {
+        s.elapsedSeconds += step;
+        [s enqueueCurrentFrame];
+        if (s.elapsedSeconds >= maxSec) {
             [s stopGuide];
         }
     }];
@@ -226,8 +273,8 @@ static void wloc_open_location_settings(void) {
 
 #pragma mark - Frame Rendering (CVPixelBuffer -> CMSampleBuffer)
 
-- (void)drawGuideCardInRect:(CGRect)rect elapsed:(NSInteger)elapsed {
-    /* Dark slate card background */
+- (void)drawRefreshCardInRect:(CGRect)rect {
+    NSInteger elapsed = self.elapsedSeconds;
     UIColor *bg = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:1.0];
     [bg setFill];
     UIRectFill(rect);
@@ -243,17 +290,14 @@ static void wloc_open_location_settings(void) {
            ? [UIColor colorWithRed:1.00 green:0.42 blue:0.25 alpha:1.0]
            : [UIColor colorWithRed:0.18 green:0.55 blue:1.00 alpha:1.0]);
 
-    /* Top accent bar */
     [accent setFill];
     UIRectFill(CGRectMake(0, 0, rect.size.width, 7));
 
-    /* Subtle inner glow card */
     UIBezierPath *inner = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(18, 22, rect.size.width - 36, rect.size.height - 40)
                                                      cornerRadius:20];
     [[UIColor colorWithWhite:1.0 alpha:0.06] setFill];
     [inner fill];
 
-    /* Header */
     NSString *header = isRestore
         ? pl("wloc · Restore Real GPS", "wloc · 恢复真实定位")
         : pl("wloc · Refresh Guide", "wloc · 刷新定位指引");
@@ -261,7 +305,7 @@ static void wloc_open_location_settings(void) {
         NSFontAttributeName: [UIFont systemFontOfSize:22 weight:UIFontWeightBold],
         NSForegroundColorAttributeName: accent
     };
-    [header drawInRect:CGRectMake(36, 36, 330, 30) withAttributes:headerAttrs];
+    [header drawInRect:CGRectMake(36, 40, 330, 30) withAttributes:headerAttrs];
 
     if (self.currentTargetName.length > 0 && !isRestore) {
         NSString *badge = self.currentTargetName;
@@ -273,10 +317,9 @@ static void wloc_open_location_settings(void) {
             NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.65],
             NSParagraphStyleAttributeName: rp
         };
-        [badge drawInRect:CGRectMake(340, 38, 184, 28) withAttributes:badgeAttrs];
+        [badge drawInRect:CGRectMake(340, 42, 184, 28) withAttributes:badgeAttrs];
     }
 
-    /* Main instruction line */
     NSString *mainText = nil;
     CGFloat progress = 0.0;
     if (isStep1) {
@@ -292,13 +335,12 @@ static void wloc_open_location_settings(void) {
     }
 
     NSDictionary *mainAttrs = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:29 weight:UIFontWeightHeavy],
+        NSFontAttributeName: [UIFont systemFontOfSize:30 weight:UIFontWeightHeavy],
         NSForegroundColorAttributeName: UIColor.whiteColor
     };
-    [mainText drawInRect:CGRectMake(36, 86, rect.size.width - 72, 42) withAttributes:mainAttrs];
+    [mainText drawInRect:CGRectMake(36, 98, rect.size.width - 72, 44) withAttributes:mainAttrs];
 
-    /* Progress bar */
-    CGRect barBgRect = CGRectMake(36, 144, rect.size.width - 72, 12);
+    CGRect barBgRect = CGRectMake(36, 162, rect.size.width - 72, 12);
     UIBezierPath *barBg = [UIBezierPath bezierPathWithRoundedRect:barBgRect cornerRadius:6];
     [[UIColor colorWithWhite:1.0 alpha:0.16] setFill];
     [barBg fill];
@@ -309,18 +351,94 @@ static void wloc_open_location_settings(void) {
     [accent setFill];
     [barFill fill];
 
-    /* Footer path hint */
     NSString *footer = isDone
         ? pl("Done · Open Apple Maps to verify blue dot", "已完成 · 打开地图验证蓝点是否切换")
         : pl("Privacy & Security → Location Services", "隐私与安全性 → 定位服务");
     NSDictionary *footerAttrs = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:19 weight:UIFontWeightMedium],
+        NSFontAttributeName: [UIFont systemFontOfSize:20 weight:UIFontWeightMedium],
         NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.72]
     };
-    [footer drawInRect:CGRectMake(36, 174, rect.size.width - 72, 28) withAttributes:footerAttrs];
+    [footer drawInRect:CGRectMake(36, 198, rect.size.width - 72, 30) withAttributes:footerAttrs];
 }
 
-- (void)enqueueFrameForElapsed:(NSInteger)elapsed {
+- (void)drawRocketSetupCardInRect:(CGRect)rect {
+    UIColor *bg = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:1.0];
+    [bg setFill];
+    UIRectFill(rect);
+
+    UIColor *accent = [UIColor colorWithRed:0.18 green:0.72 blue:0.86 alpha:1.0];
+    [accent setFill];
+    UIRectFill(CGRectMake(0, 0, rect.size.width, 7));
+
+    /* Header + Step badge */
+    NSString *header = pl("wloc · Shadowrocket Setup", "wloc · 小火箭配置指引");
+    [header drawInRect:CGRectMake(24, 18, 390, 28) withAttributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:21 weight:UIFontWeightBold],
+        NSForegroundColorAttributeName: accent
+    }];
+
+    NSString *badge = [NSString stringWithFormat:@"%ld / 4", (long)(self.setupStepIndex + 1)];
+    NSMutableParagraphStyle *rp = [NSMutableParagraphStyle new];
+    rp.alignment = NSTextAlignmentRight;
+    [badge drawInRect:CGRectMake(430, 19, 106, 26) withAttributes:@{
+        NSFontAttributeName: [UIFont monospacedDigitSystemFontOfSize:19 weight:UIFontWeightSemibold],
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.78],
+        NSParagraphStyleAttributeName: rp
+    }];
+
+    NSArray<NSString *> *steps = @[
+        pl("1. Config → Module → + → Paste wloc.module",
+           "1. Config → Module → + → 粘贴订阅 Apple WLOC"),
+        pl("2. Config → Profile → HTTPS Decryption → ON",
+           "2. Config → 配置文件 → HTTPS Decryption → 开启"),
+        pl("3. Settings → VPN & Device Mgmt → Install CA",
+           "3. Settings → VPN & Device Mgmt → 安装 CA"),
+        pl("4. About → Certificate Trust Settings → Trust CA",
+           "4. About → Certificate Trust Settings → 信任 CA")
+    ];
+
+    CGFloat y = 54.0;
+    CGFloat rowH = 44.0;
+    for (NSInteger i = 0; i < 4; i++) {
+        BOOL active = (i == self.setupStepIndex);
+        BOOL done = (i < self.setupStepIndex);
+
+        CGRect rowRect = CGRectMake(20, y, rect.size.width - 40, rowH - 5);
+        UIBezierPath *rowBg = [UIBezierPath bezierPathWithRoundedRect:rowRect cornerRadius:10];
+        if (active) {
+            [[accent colorWithAlphaComponent:0.26] setFill];
+            [rowBg fill];
+            [accent setStroke];
+            rowBg.lineWidth = 1.5;
+            [rowBg stroke];
+        } else {
+            [[UIColor colorWithWhite:1.0 alpha:0.05] setFill];
+            [rowBg fill];
+        }
+
+        NSString *line = steps[(NSUInteger)i];
+        if (done) line = [NSString stringWithFormat:@"✓ %@", line];
+        UIColor *fg = active
+            ? UIColor.whiteColor
+            : (done ? [UIColor colorWithRed:0.35 green:0.86 blue:0.48 alpha:0.9]
+                    : [UIColor colorWithWhite:1.0 alpha:0.62]);
+        [line drawInRect:CGRectMake(32, y + 7, rect.size.width - 64, 26) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:(active ? 18.5 : 17.0)
+                                                   weight:(active ? UIFontWeightBold : UIFontWeightMedium)],
+            NSForegroundColorAttributeName: fg
+        }];
+        y += rowH;
+    }
+
+    NSString *footer = pl("Module URL copied · Tap Play/Pause for next step",
+                          "模块链接已复制 · 点播放/暂停切换下一步");
+    [footer drawInRect:CGRectMake(24, 238, rect.size.width - 48, 24) withAttributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:16.5 weight:UIFontWeightMedium],
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.65]
+    }];
+}
+
+- (void)enqueueCurrentFrame {
     if (!self.sourceView) return;
     AVSampleBufferDisplayLayer *layer = self.sourceView.displayLayer;
 
@@ -353,7 +471,12 @@ static void wloc_open_location_settings(void) {
         CGContextTranslateCTM(ctx, 0, (CGFloat)kPiPHeight);
         CGContextScaleCTM(ctx, 1.0, -1.0);
         UIGraphicsPushContext(ctx);
-        [self drawGuideCardInRect:CGRectMake(0, 0, (CGFloat)kPiPWidth, (CGFloat)kPiPHeight) elapsed:elapsed];
+        CGRect rect = CGRectMake(0, 0, (CGFloat)kPiPWidth, (CGFloat)kPiPHeight);
+        if (self.currentMode == WLOCPiPGuideModeRocketSetup) {
+            [self drawRocketSetupCardInRect:rect];
+        } else {
+            [self drawRefreshCardInRect:rect];
+        }
         UIGraphicsPopContext();
         CGContextRelease(ctx);
     }
@@ -399,10 +522,13 @@ static void wloc_open_location_settings(void) {
 - (void)pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     (void)pictureInPictureController;
     self.pipActive = YES;
-    if (self.pendingOpenSettings && !self.openedSettingsOnce) {
-        self.openedSettingsOnce = YES;
+    self.pipStartedAt = CFAbsoluteTimeGetCurrent();
+    if (self.pendingOpenTarget && !self.openedTargetOnce) {
+        self.openedTargetOnce = YES;
+        __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            wloc_open_location_settings();
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s openPendingTargetApp];
         });
     }
 }
@@ -414,9 +540,9 @@ failedToStartPictureInPictureWithError:(NSError *)error {
     self.pipActive = NO;
     [self invalidateTimers];
     [self deactivateAudioSession];
-    if (self.pendingOpenSettings && !self.openedSettingsOnce) {
-        self.openedSettingsOnce = YES;
-        wloc_open_location_settings();
+    if (self.pendingOpenTarget && !self.openedTargetOnce) {
+        self.openedTargetOnce = YES;
+        [self openPendingTargetApp];
     }
 }
 
@@ -433,6 +559,11 @@ failedToStartPictureInPictureWithError:(NSError *)error {
                         setPlaying:(BOOL)playing {
     (void)pictureInPictureController;
     (void)playing;
+    if (self.currentMode == WLOCPiPGuideModeRocketSetup &&
+        (CFAbsoluteTimeGetCurrent() - self.pipStartedAt) > 0.6) {
+        self.setupStepIndex = (self.setupStepIndex + 1) % 4;
+        [self enqueueCurrentFrame];
+    }
 }
 
 - (CMTimeRange)pictureInPictureControllerTimeRangeForPlayback:(AVPictureInPictureController *)pictureInPictureController {

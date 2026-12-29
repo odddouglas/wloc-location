@@ -1,8 +1,11 @@
 #import "WLOCRootRunner.h"
 #include "localization.h"
+#include <dlfcn.h>
 #include <errno.h>
+#include <objc/message.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -35,6 +38,46 @@ void wloc_show_trustd_entitlements(void) {
                 ? wloc_text("present", "存在") : wloc_text("not reported", "未检测到"));
     if (storage) CFRelease(storage);
     if (task) CFRelease(task);
+}
+
+int wloc_helper_power_command(const char *command) {
+    if (!command) return 64;
+    int is_shutdown = (strcmp(command, "shutdown") == 0);
+    int is_reboot = (strcmp(command, "reboot") == 0);
+    if (!is_shutdown && !is_reboot) return 64;
+    if (geteuid() != 0) {
+        fprintf(stderr, "%s\n", wloc_text("Power action requires root.", "电源操作需要 root 权限。"));
+        return 1;
+    }
+    sync();
+    typedef int (*wloc_reboot3_fn)(uint64_t how);
+    wloc_reboot3_fn fn = (wloc_reboot3_fn)dlsym(RTLD_DEFAULT, "reboot3");
+    if (fn) {
+        uint64_t how = is_shutdown ? 0x400ULL : 0ULL;
+        int rc = fn(how);
+        if (rc == 0) return 0;
+        fprintf(stderr, "reboot3 failed: %d (errno %d)\n", rc, errno);
+    }
+    return 1;
+}
+
+BOOL wloc_trigger_device_power(BOOL shutdownInsteadOfReboot) {
+    /* Primary: FrontBoardServices FBSSystemService (requires com.apple.frontboard.shutdown) */
+    dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);
+    Class fbsClass = NSClassFromString(@"FBSSystemService");
+    SEL sharedSel = NSSelectorFromString(@"sharedService");
+    SEL powerSel = NSSelectorFromString(shutdownInsteadOfReboot ? @"shutdown" : @"reboot");
+    if (fbsClass && [fbsClass respondsToSelector:sharedSel]) {
+        id service = ((id (*)(id, SEL))objc_msgSend)(fbsClass, sharedSel);
+        if (service && [service respondsToSelector:powerSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(service, powerSel);
+            return YES;
+        }
+    }
+    /* Fallback: root helper calling reboot3() */
+    BOOL ok = NO;
+    (void)wloc_run_root_helper(shutdownInsteadOfReboot ? @"shutdown" : @"reboot", &ok);
+    return ok;
 }
 
 NSString *wloc_run_root_helper(NSString *command, BOOL *success) {

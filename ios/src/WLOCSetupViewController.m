@@ -97,7 +97,15 @@ static NSString *sl(const char *en, const char *zh) {
     UIButton *restoreBtn = [self tintedBtn:sl("Restore Rule", "恢复原始规则")
                                      color:UIColor.systemGrayColor
                                     action:@selector(restoreRules)];
+    UIButton *rebootBtn = [self tintedBtn:sl("Reboot iPhone", "重启手机")
+                                    color:UIColor.systemRedColor
+                                   action:@selector(promptRebootNow)];
     self.ruleButtons = @[checkBtn, applyBtn, restoreBtn];
+
+    UIStackView *topRuleRow = [[UIStackView alloc] initWithArrangedSubviews:@[checkBtn, rebootBtn]];
+    topRuleRow.axis = UILayoutConstraintAxisHorizontal;
+    topRuleRow.distribution = UIStackViewDistributionFillEqually;
+    topRuleRow.spacing = 8;
 
     UIStackView *applyRow = [[UIStackView alloc] initWithArrangedSubviews:@[applyBtn, restoreBtn]];
     applyRow.axis = UILayoutConstraintAxisHorizontal;
@@ -113,7 +121,7 @@ static NSString *sl(const char *en, const char *zh) {
     [self.logView.heightAnchor constraintEqualToConstant:180].active = YES;
 
     UIView *trustdCard = [self makeCard:sl("1. trustd Pinning Rule (v131 / TrollStore)", "1. trustd 证书锁定规则（v131 / 巨魔）")
-                                  views:@[checkBtn, applyRow, self.logView]];
+                                  views:@[topRuleRow, applyRow, self.logView]];
 
     /* 2. Shadowrocket pairing card */
     self.bridgeStatusLabel = [UILabel new];
@@ -148,8 +156,12 @@ static NSString *sl(const char *en, const char *zh) {
     openRow.distribution = UIStackViewDistributionFillEqually;
     openRow.spacing = 8;
 
+    UIButton *setupPipBtn = [self tintedBtn:sl("Setup PiP Guide (Open Shadowrocket)", "小火箭配置小窗指引（自动跳转）")
+                                      color:UIColor.systemIndigoColor
+                                     action:@selector(launchRocketSetupPiP)];
+
     UIView *rocketCard = [self makeCard:sl("2. Shadowrocket Pairing", "2. 小火箭联动配置")
-                                  views:@[testBridgeBtn, self.bridgeStatusLabel, moduleRow, openRow]];
+                                  views:@[testBridgeBtn, self.bridgeStatusLabel, setupPipBtn, moduleRow, openRow]];
 
     /* 3. Preferences card */
     UILabel *gcjLabel = [UILabel new];
@@ -260,8 +272,55 @@ static NSString *sl(const char *en, const char *zh) {
                                  ok ? sl("Operation completed", "操作完成") : sl("Operation failed", "操作失败"),
                                  log];
             for (UIButton *btn in self.ruleButtons) btn.enabled = YES;
+            BOOL modified = ok && ([command isEqualToString:@"apply"] || [command isEqualToString:@"restore"]) &&
+                ([log containsString:@"Applied."] || [log containsString:@"修改完成"] ||
+                 [log containsString:@"Restored."] || [log containsString:@"恢复完成"]);
+            if (modified) {
+                [self presentPowerPromptWithTitle:sl("Reboot Required", "需要重启生效")
+                                          message:sl("Database rule updated. Reboot or shut down now so trustd reloads pinningrules.sqlite3.",
+                                                     "规则已更新，请立即重启或关机以让 trustd 重新加载数据库。")];
+            }
         });
     });
+}
+
+- (void)promptRebootNow {
+    [self presentPowerPromptWithTitle:sl("Reboot or Shut Down?", "重启或关机？")
+                              message:sl("TrollStore and your saved rules will remain intact.",
+                                         "巨魔与已保存的规则在重启后会完整保留。")];
+}
+
+- (void)presentPowerPromptWithTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:sl("Reboot Now", "立即重启")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        if (!wloc_trigger_device_power(NO)) {
+            [self showAlert:sl("Reboot Failed", "自动重启失败")
+                    message:sl("Please reboot manually via Settings -> General -> Shut Down.",
+                               "请手动前往 设置 -> 通用 -> 关机 后再开机。")];
+        }
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:sl("Shut Down", "立即关机")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        if (!wloc_trigger_device_power(YES)) {
+            [self showAlert:sl("Shut Down Failed", "自动关机失败")
+                    message:sl("Please shut down manually via Settings -> General -> Shut Down.",
+                               "请手动前往 设置 -> 通用 -> 关机。")];
+        }
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:sl("Later", "稍后手动") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)launchRocketSetupPiP {
+    UIPasteboard.generalPasteboard.string = kWLOCModuleURL;
+    [WLOCPiPGuideManager.shared startRocketSetupGuideAndOpenShadowrocket:YES];
 }
 
 - (void)checkRules {

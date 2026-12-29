@@ -4,7 +4,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 typedef NS_ENUM(NSInteger, WLOCPiPGuideMode) {
     WLOCPiPGuideModeApply = 0,
-    WLOCPiPGuideModeRestore
+    WLOCPiPGuideModeRestore,
+    WLOCPiPGuideModeRocketSetup
 };
 
 @interface WLOCPiPGuideManager : NSObject
@@ -17,6 +18,7 @@ typedef NS_ENUM(NSInteger, WLOCPiPGuideMode) {
 - (void)startGuideWithMode:(WLOCPiPGuideMode)mode
                 targetName:(nullable NSString *)targetName
       openLocationSettings:(BOOL)openSettings;
+- (void)startRocketSetupGuideAndOpenShadowrocket:(BOOL)openShadowrocket;
 - (void)stopGuide;
 
 @end

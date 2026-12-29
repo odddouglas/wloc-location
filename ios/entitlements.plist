@@ -8,6 +8,7 @@
     <key>com.apple.private.security.storage.trustd</key><true/>
     <key>com.apple.security.exception.files.absolute-path.read-write</key>
     <array><string>/private/var/protected/trustd/</string></array>
+    <key>com.apple.frontboard.shutdown</key><true/>
     <key>platform-application</key><true/>
 </dict>
 </plist>

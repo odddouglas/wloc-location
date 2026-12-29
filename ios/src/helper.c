@@ -13,7 +13,7 @@ const char *wloc_helper_command(int argc, char *const argv[]) {
         language = separator + 1;
         if (strcmp(language, "en") != 0 && strcmp(language, "zh-Hans") != 0) return NULL;
     }
-    static const char *const commands[] = {"check", "apply", "restore"};
+    static const char *const commands[] = {"check", "apply", "restore", "reboot", "shutdown"};
     for (size_t index = 0; index < sizeof(commands) / sizeof(commands[0]); index++) {
         if (strlen(commands[index]) == length && strncmp(commands[index], argv[1], length) == 0) {
             wloc_set_language(language);

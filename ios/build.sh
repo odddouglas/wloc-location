@@ -49,7 +49,7 @@ done
 
 "$linker" -arch arm64 -platform_version ios 15.0 15.6 \
     -syslibroot "$sdk" -o "$bundle/wloc" "${objects[@]}" \
-    -framework UIKit -framework Foundation -framework MapKit \
+    -framework UIKit -framework Foundation -framework CoreGraphics -framework MapKit \
     -framework CoreLocation -framework Security -framework CoreFoundation \
     -lsqlite3 -lSystem -lobjc
 

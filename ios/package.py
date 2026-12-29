@@ -91,7 +91,7 @@ def build_package(ldid):
 
 def main():
     parser = argparse.ArgumentParser(description='Sign and package built wloc app for TrollStore.')
-    parser.add_argument('destinations', nargs='+', type=Path, help='One or more output .ipa/.tipa paths')
+    parser.add_argument('destinations', nargs='+', type=Path, help='One or more output .ipa paths')
     parser.add_argument('--ldid', default=os.environ.get('WLOC_LDID', 'ldid'),
                         help='Path to ldid (default: WLOC_LDID or ldid on PATH)')
     args = parser.parse_args()

@@ -58,7 +58,6 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'artifact=wloc-v{version}\n')
               output.write(f'ipa=wloc-v{version}.ipa\n')
-              output.write(f'tipa=wloc-v{version}.tipa\n')
           with open(os.environ['GITHUB_ENV'], 'a') as environment:
               environment.write(f'WLOC_SDK={os.environ["RUNNER_TEMP"]}/ios-sdks/iPhoneOS15.6.sdk\n')
               environment.write(f'WLOC_LDID={os.environ["RUNNER_TEMP"]}/ldid\n')
@@ -92,15 +91,14 @@ jobs:
           python3 ios/tests/test_coords.py
           sudo python3 ios/tests/test_rules.py
 
-      - name: Build and package wloc IPA & TIPA
+      - name: Build and package wloc IPA
         env:
           IPA_NAME: ${{ steps.version.outputs.ipa }}
-          TIPA_NAME: ${{ steps.version.outputs.tipa }}
         run: |
           bash ios/build.sh
           mkdir -p ios/dist
-          python3 ios/package.py "ios/dist/$IPA_NAME" "ios/dist/$TIPA_NAME"
-          (cd ios/dist && sha256sum "$IPA_NAME" "$TIPA_NAME" > SHA256SUMS)
+          python3 ios/package.py "ios/dist/$IPA_NAME"
+          (cd ios/dist && sha256sum "$IPA_NAME" > SHA256SUMS)
 
       - name: Upload installation packages and checksum
         uses: actions/upload-artifact@v4
@@ -108,7 +106,6 @@ jobs:
           name: ${{ steps.version.outputs.artifact }}
           path: |
             ios/dist/*.ipa
-            ios/dist/*.tipa
             ios/dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 30
@@ -142,4 +139,4 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --draft \
               --title "wloc $GITHUB_REF_NAME" --generate-notes
           fi
-          gh release upload "$GITHUB_REF_NAME" ios/dist/*.ipa ios/dist/*.tipa ios/dist/SHA256SUMS --clobber
+          gh release upload "$GITHUB_REF_NAME" ios/dist/*.ipa ios/dist/SHA256SUMS --clobber

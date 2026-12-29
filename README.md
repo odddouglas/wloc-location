@@ -17,7 +17,7 @@
 >   - **底部悬浮卡片**：`定位 / 收藏 / 配置` 三段切换；「定位」页含信息胶囊（精度/扰动弹窗、点击复制坐标）、大胶囊主按钮及生效后的 `停止并恢复` + `小窗刷新`；「配置」页收拢为简洁两栏——**`① trustd 证书规则`（自动体检状态 + 一键移除并弹窗重启/关机）** 与 **`② 小火箭桥接`（一键 4 步小窗指引 + 切回自动重检并收起小窗切回定位页）**。
 >   - **完整日志与高级设置弹窗**：提供原始 root helper 日志、恢复原始规则、大陆地图纠偏开关与写入/清除后自动弹小窗开关。
 > - **配套模块（已合并）**：[`modules/wloc.module`](modules/wloc.module) 已内置 3 条防热更规则（`gdmf.apple.com`、`gdmf-ados.apple.com`、`updates-http.cdn-apple.com` → `REJECT`），小火箭只需订阅这一个模块即可（[`modules/wloc-anti-update.module`](modules/wloc-anti-update.module) 保留作独立可选）。
-> - **免 Mac 自动打包**：推送代码到 GitHub 后，[`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) 会在 Ubuntu 24.04 上自动跑单元测试、交叉编译、`ldid` 签名（含 XML + DER entitlements），并在 Actions **Artifacts** 中产出 `wloc-v1.4.0.ipa` / `wloc-v1.4.0.tipa` 与 `SHA256SUMS`。
+> - **免 Mac 自动打包**：推送代码到 GitHub 后，[`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) 会在 Ubuntu 24.04 上自动跑单元测试、交叉编译、`ldid` 签名（含 XML + DER entitlements），并在 Actions **Artifacts** 中产出 `wloc-v*.ipa` 与 `SHA256SUMS`。
 > - **使用步骤**：① 用 TrollStore 安装 `wloc.ipa` → ② 在「配置」页移除 `trustd` 规则并**完整重启手机** → ③ 小火箭订阅 `wloc.module`（已含防热更规则）→ ④ 开启 MITM 并信任小火箭 CA → ⑤ 回 `wloc` 选点生效。
 
 > ⚠️ **2026-11-04 更新：iOS 26 上也开始出现同样的情况，iOS 18 上也有反馈。**

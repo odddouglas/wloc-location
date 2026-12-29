@@ -13,6 +13,7 @@ typedef NS_ENUM(NSInteger, WLOCPiPGuideMode) {
 @property(nonatomic, copy, nullable) void (^onStatusMessage)(NSString *message);
 
 + (instancetype)shared;
++ (void)openLocationServicesSettings;
 
 - (BOOL)isSupported;
 - (BOOL)isActive;

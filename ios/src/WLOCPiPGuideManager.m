@@ -1,19 +1,29 @@
 #import "WLOCPiPGuideManager.h"
+#import "WLOCBridgeClient.h"
 #import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
+#import <CoreLocation/CoreLocation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#include <objc/message.h>
 #include "localization.h"
 
 static const int kPiPWidth = 560;
 static const int kPiPHeight = 280;
-static const NSInteger kStep1EndSec = 3;
-static const NSInteger kStep2EndSec = 10; /* 7-second cache flush countdown */
-static const NSInteger kAutoStopSec = 23;
-static const NSInteger kSetupAutoStopSec = 300; /* 5 min */
+static const NSInteger kFlushCountdownSec = 7;
+static const NSTimeInterval kRefreshSafetyStopSec = 180.0; /* 3 min */
+static const NSTimeInterval kSetupAutoStopSec = 300.0;     /* 5 min */
+static const NSTimeInterval kDoneAutoStopSec = 4.0;
 static const NSInteger kStartRetryMaxTicks = 10;
 
 static void *kWLOCPiPPossibleContext = &kWLOCPiPPossibleContext;
+
+typedef NS_ENUM(NSInteger, WLOCRefreshPhase) {
+    WLOCRefreshPhaseWaitOff = 0,
+    WLOCRefreshPhaseCountdown,
+    WLOCRefreshPhaseWaitOn,
+    WLOCRefreshPhaseDone
+};
 
 static NSString *pl(const char *en, const char *zh) {
     return [NSString stringWithUTF8String:wloc_text(en, zh)];
@@ -55,12 +65,31 @@ static void wloc_open_url_chain(NSArray<NSString *> *urlStrings, NSUInteger inde
     }];
 }
 
+static BOOL wloc_open_sensitive_url(NSString *urlString) {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url) return NO;
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL openSel = NSSelectorFromString(@"openSensitiveURL:withOptions:");
+    if (!wsClass || ![wsClass respondsToSelector:defaultSel]) return NO;
+    id workspace = ((id (*)(id, SEL))objc_msgSend)(wsClass, defaultSel);
+    if (!workspace || ![workspace respondsToSelector:openSel]) return NO;
+    return ((BOOL (*)(id, SEL, NSURL *, NSDictionary *))objc_msgSend)(workspace, openSel, url, nil);
+}
+
 static void wloc_open_location_settings(void) {
-    wloc_open_url_chain(@[
+    NSArray<NSString *> *candidates = @[
         @"App-Prefs:root=Privacy&path=LOCATION",
         @"prefs:root=Privacy&path=LOCATION",
-        UIApplicationOpenSettingsURLString
-    ], 0);
+        @"App-Prefs:root=LOCATION_SERVICES"
+    ];
+    for (NSString *candidate in candidates) {
+        if (wloc_open_sensitive_url(candidate)) {
+            return;
+        }
+    }
+    NSArray<NSString *> *fallback = [candidates arrayByAddingObject:UIApplicationOpenSettingsURLString];
+    wloc_open_url_chain(fallback, 0);
 }
 
 @interface WLOCSampleBufferView : UIView
@@ -79,12 +108,17 @@ static void wloc_open_location_settings(void) {
 
 @end
 
-@interface WLOCPiPGuideManager () <AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate>
+@interface WLOCPiPGuideManager () <AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate, CLLocationManagerDelegate>
 @property(nonatomic, strong, nullable) WLOCSampleBufferView *sourceView;
 @property(nonatomic, strong, nullable) AVPictureInPictureController *pipController;
-@property(nonatomic, strong, nullable) NSTimer *countdownTimer;
+@property(nonatomic, strong, nullable) CLLocationManager *locMonitor;
+@property(nonatomic, strong, nullable) NSTimer *safetyTimer;
+@property(nonatomic, strong, nullable) NSTimer *doneStopTimer;
 @property(nonatomic, strong, nullable) NSTimer *heartbeatTimer;
 @property(nonatomic, strong, nullable) NSTimer *startTimeoutTimer;
+@property(nonatomic, strong, nullable) NSTimer *refreshPollTimer;
+@property(nonatomic, strong, nullable) NSTimer *countdownTimer;
+@property(nonatomic, strong, nullable) NSTimer *probeTimer;
 @property(nonatomic) BOOL observingPossible;
 @property(nonatomic) BOOL wantsAutoStart;
 @property(nonatomic) BOOL startRequested;
@@ -92,9 +126,15 @@ static void wloc_open_location_settings(void) {
 @property(nonatomic) BOOL pendingOpenTarget;
 @property(nonatomic) BOOL openedTargetOnce;
 @property(nonatomic) BOOL openShadowrocketMode;
+@property(nonatomic) BOOL locationPollInFlight;
+@property(nonatomic) BOOL probeInFlight;
+@property(nonatomic) BOOL setupCompleted;
+@property(nonatomic) BOOL earlyTurnOnWarning;
+@property(nonatomic) WLOCRefreshPhase refreshPhase;
+@property(nonatomic) NSInteger countdownRemaining;
+@property(nonatomic, copy) NSString *setupLiveFooter;
 @property(nonatomic, copy, nullable) NSString *lastAudioError;
 @property(nonatomic) NSInteger startRetriesLeft;
-@property(nonatomic) NSInteger elapsedSeconds;
 @property(nonatomic) NSInteger setupStepIndex;
 @property(nonatomic) int64_t frameCounter;
 @property(nonatomic) CFAbsoluteTime pipStartedAt;
@@ -113,10 +153,15 @@ static void wloc_open_location_settings(void) {
     return instance;
 }
 
++ (void)openLocationServicesSettings {
+    wloc_open_location_settings();
+}
+
 - (instancetype)init {
     self = [super init];
     if (self) {
         _currentTargetName = @"";
+        _setupLiveFooter = @"";
     }
     return self;
 }
@@ -147,12 +192,26 @@ static void wloc_open_location_settings(void) {
 }
 
 - (void)invalidateTimers {
-    [self.countdownTimer invalidate];
-    self.countdownTimer = nil;
+    [self.safetyTimer invalidate];
+    self.safetyTimer = nil;
+    [self.doneStopTimer invalidate];
+    self.doneStopTimer = nil;
     [self.heartbeatTimer invalidate];
     self.heartbeatTimer = nil;
     [self.startTimeoutTimer invalidate];
     self.startTimeoutTimer = nil;
+    [self.refreshPollTimer invalidate];
+    self.refreshPollTimer = nil;
+    [self.countdownTimer invalidate];
+    self.countdownTimer = nil;
+    [self.probeTimer invalidate];
+    self.probeTimer = nil;
+}
+
+- (void)stopLocationMonitor {
+    self.locMonitor.delegate = nil;
+    self.locMonitor = nil;
+    self.locationPollInFlight = NO;
 }
 
 - (void)activateAudioSession {
@@ -217,8 +276,14 @@ static void wloc_open_location_settings(void) {
 
 - (void)cleanupControllerResourcesStoppingPiP:(BOOL)stopActive {
     [self invalidateTimers];
+    [self stopLocationMonitor];
     self.wantsAutoStart = NO;
     self.startRequested = NO;
+    self.probeInFlight = NO;
+    self.setupCompleted = NO;
+    self.earlyTurnOnWarning = NO;
+    self.refreshPhase = WLOCRefreshPhaseWaitOff;
+    self.countdownRemaining = kFlushCountdownSec;
 
     AVPictureInPictureController *controller = self.pipController;
     if (controller) {
@@ -289,6 +354,19 @@ static void wloc_open_location_settings(void) {
     }
 }
 
+- (void)scheduleDoneAutoStop {
+    [self.doneStopTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.doneStopTimer = [NSTimer scheduledTimerWithTimeInterval:kDoneAutoStopSec
+                                                         repeats:NO
+                                                           block:^(NSTimer *timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s stopGuide];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.doneStopTimer forMode:NSRunLoopCommonModes];
+}
+
 - (void)startHeartbeat {
     [self.heartbeatTimer invalidate];
     __weak typeof(self) weakSelf = self;
@@ -303,36 +381,215 @@ static void wloc_open_location_settings(void) {
     [NSRunLoop.mainRunLoop addTimer:self.heartbeatTimer forMode:NSRunLoopCommonModes];
 }
 
-- (void)startModeTimer {
+#pragma mark - Live Detection: Location Services (Apply / Restore)
+
+- (void)startRefreshMonitors {
+    [self.safetyTimer invalidate];
+    [self.refreshPollTimer invalidate];
     [self.countdownTimer invalidate];
-    BOOL isSetup = (self.currentMode == WLOCPiPGuideModeRocketSetup);
-    if (isSetup) {
-        __weak typeof(self) weakSelf = self;
-        self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:(NSTimeInterval)kSetupAutoStopSec
-                                                              repeats:NO
-                                                                block:^(NSTimer *timer) {
-            (void)timer;
+    self.countdownTimer = nil;
+    [self stopLocationMonitor];
+
+    self.locMonitor = [CLLocationManager new];
+    self.locMonitor.delegate = self;
+
+    __weak typeof(self) weakSelf = self;
+    self.safetyTimer = [NSTimer scheduledTimerWithTimeInterval:kRefreshSafetyStopSec
+                                                       repeats:NO
+                                                         block:^(NSTimer *timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s stopGuide];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.safetyTimer forMode:NSRunLoopCommonModes];
+
+    self.refreshPollTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
+                                                            repeats:YES
+                                                              block:^(NSTimer *timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s checkLocationServicesState];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.refreshPollTimer forMode:NSRunLoopCommonModes];
+
+    [self checkLocationServicesState];
+}
+
+- (void)checkLocationServicesState {
+    if (self.currentMode == WLOCPiPGuideModeRocketSetup ||
+        self.refreshPhase == WLOCRefreshPhaseDone ||
+        self.locationPollInFlight) {
+        return;
+    }
+    self.locationPollInFlight = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        BOOL enabled = [CLLocationManager locationServicesEnabled];
+        dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
-            if (s) [s stopGuide];
-        }];
-        [NSRunLoop.mainRunLoop addTimer:self.countdownTimer forMode:NSRunLoopCommonModes];
+            if (!s) return;
+            s.locationPollInFlight = NO;
+            [s handleLocationServicesEnabled:enabled];
+        });
+    });
+}
+
+- (void)handleLocationServicesEnabled:(BOOL)enabled {
+    if (self.currentMode == WLOCPiPGuideModeRocketSetup || self.refreshPhase == WLOCRefreshPhaseDone) {
         return;
     }
 
+    switch (self.refreshPhase) {
+        case WLOCRefreshPhaseWaitOff:
+            if (!enabled) {
+                self.refreshPhase = WLOCRefreshPhaseCountdown;
+                self.countdownRemaining = kFlushCountdownSec;
+                self.earlyTurnOnWarning = NO;
+                [self startFlushCountdownTimer];
+                [self enqueueCurrentFrame];
+            }
+            break;
+
+        case WLOCRefreshPhaseCountdown:
+            if (enabled) {
+                [self.countdownTimer invalidate];
+                self.countdownTimer = nil;
+                self.refreshPhase = WLOCRefreshPhaseWaitOff;
+                self.earlyTurnOnWarning = YES;
+                [self enqueueCurrentFrame];
+            }
+            break;
+
+        case WLOCRefreshPhaseWaitOn:
+            if (enabled) {
+                [self.refreshPollTimer invalidate];
+                self.refreshPollTimer = nil;
+                [self.countdownTimer invalidate];
+                self.countdownTimer = nil;
+                [self stopLocationMonitor];
+                self.refreshPhase = WLOCRefreshPhaseDone;
+                [self enqueueCurrentFrame];
+                [self scheduleDoneAutoStop];
+            }
+            break;
+
+        case WLOCRefreshPhaseDone:
+            break;
+    }
+}
+
+- (void)startFlushCountdownTimer {
+    [self.countdownTimer invalidate];
     __weak typeof(self) weakSelf = self;
-    self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+    self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                          repeats:YES
+                                                            block:^(NSTimer *timer) {
         __strong typeof(weakSelf) s = weakSelf;
-        if (!s) {
+        if (!s || s.refreshPhase != WLOCRefreshPhaseCountdown) {
             [timer invalidate];
             return;
         }
-        s.elapsedSeconds += 1;
-        [s enqueueCurrentFrame];
-        if (s.elapsedSeconds >= kAutoStopSec) {
-            [s stopGuide];
+        s.countdownRemaining -= 1;
+        if (s.countdownRemaining <= 0) {
+            [timer invalidate];
+            s.countdownTimer = nil;
+            s.countdownRemaining = 0;
+            s.refreshPhase = WLOCRefreshPhaseWaitOn;
         }
+        [s enqueueCurrentFrame];
     }];
     [NSRunLoop.mainRunLoop addTimer:self.countdownTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)locationManagerDidChangeAuthorization:(CLLocationManager *)manager {
+    (void)manager;
+    [self checkLocationServicesState];
+}
+
+#pragma mark - Live Detection: Shadowrocket Bridge Setup
+
+- (void)startSetupMonitors {
+    [self.safetyTimer invalidate];
+    [self.probeTimer invalidate];
+    self.probeInFlight = NO;
+    self.setupCompleted = NO;
+    self.setupLiveFooter = pl("URL copied · Configure & connect Shadowrocket VPN",
+                              "链接已复制 · 请在 Shadowrocket 配置并开启 VPN");
+
+    __weak typeof(self) weakSelf = self;
+    self.safetyTimer = [NSTimer scheduledTimerWithTimeInterval:kSetupAutoStopSec
+                                                       repeats:NO
+                                                         block:^(NSTimer *timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s stopGuide];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.safetyTimer forMode:NSRunLoopCommonModes];
+
+    self.probeTimer = [NSTimer scheduledTimerWithTimeInterval:2.5
+                                                      repeats:YES
+                                                        block:^(NSTimer *timer) {
+        (void)timer;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s probeShadowrocketBridge];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.probeTimer forMode:NSRunLoopCommonModes];
+    [self probeShadowrocketBridge];
+}
+
+- (void)probeShadowrocketBridge {
+    if (self.currentMode != WLOCPiPGuideModeRocketSetup || self.setupCompleted || self.probeInFlight) {
+        return;
+    }
+    self.probeInFlight = YES;
+    __weak typeof(self) weakSelf = self;
+    [WLOCBridgeClient.shared queryActiveWithCompletion:^(WLOCActiveLocation *active, BOOL hasSaved, NSString *err) {
+        (void)active;
+        (void)hasSaved;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        s.probeInFlight = NO;
+        if (s.currentMode != WLOCPiPGuideModeRocketSetup || s.setupCompleted) return;
+
+        if (!err) {
+            [s.probeTimer invalidate];
+            s.probeTimer = nil;
+            s.setupCompleted = YES;
+            s.setupStepIndex = 3;
+            s.setupLiveFooter = pl("✓ Connected! Return to wloc", "✓ 已连通！请切回 wloc");
+            [s enqueueCurrentFrame];
+            [s scheduleDoneAutoStop];
+            return;
+        }
+
+        if ([err containsString:@"TLS"] || [err containsString:@"证书"]) {
+            if (s.setupStepIndex < 2) {
+                s.setupStepIndex = 2;
+            }
+            s.setupLiveFooter = pl("✓ MITM detected · Install & Trust CA",
+                                   "✓ 已检测到 MITM · 还差安装并信任 CA");
+        } else if ([err containsString:@"HTTP"] || [err containsString:@"MITM"] || [err containsString:@"拦截"]) {
+            if (s.setupStepIndex < 1) {
+                s.setupStepIndex = 1;
+            }
+            s.setupLiveFooter = pl("VPN ON · Enable Apple WLOC & HTTPS Decryption",
+                                   "VPN 已连 · 请启用 Apple WLOC 并开 HTTPS Decryption");
+        } else {
+            s.setupLiveFooter = pl("URL copied · Configure & connect Shadowrocket VPN",
+                                   "链接已复制 · 请在 Shadowrocket 配置并开启 VPN");
+        }
+        [s enqueueCurrentFrame];
+    }];
+}
+
+#pragma mark - Guide Lifecycle
+
+- (void)startModeMonitors {
+    if (self.currentMode == WLOCPiPGuideModeRocketSetup) {
+        [self startSetupMonitors];
+    } else {
+        [self startRefreshMonitors];
+    }
 }
 
 - (void)handleStartFailureWithMessage:(NSString *)message {
@@ -380,8 +637,13 @@ static void wloc_open_location_settings(void) {
 
     self.currentMode = mode;
     self.currentTargetName = targetName ?: @"";
-    self.elapsedSeconds = 0;
     self.setupStepIndex = 0;
+    self.setupCompleted = NO;
+    self.setupLiveFooter = pl("URL copied · Configure & connect Shadowrocket VPN",
+                              "链接已复制 · 请在 Shadowrocket 配置并开启 VPN");
+    self.refreshPhase = WLOCRefreshPhaseWaitOff;
+    self.countdownRemaining = kFlushCountdownSec;
+    self.earlyTurnOnWarning = NO;
     self.pendingOpenTarget = openTarget;
     self.openShadowrocketMode = openRocket;
     self.openedTargetOnce = NO;
@@ -391,7 +653,7 @@ static void wloc_open_location_settings(void) {
         self.pipStartedAt = CFAbsoluteTimeGetCurrent();
         [self enqueueCurrentFrame];
         [self startHeartbeat];
-        [self startModeTimer];
+        [self startModeMonitors];
         if (openTarget) {
             self.openedTargetOnce = YES;
             [self openPendingTargetApp];
@@ -401,6 +663,18 @@ static void wloc_open_location_settings(void) {
 
     /* Reset any stale non-active controller before attaching to the active key window */
     [self cleanupControllerResourcesStoppingPiP:NO];
+    self.currentMode = mode;
+    self.currentTargetName = targetName ?: @"";
+    self.setupStepIndex = 0;
+    self.setupLiveFooter = pl("URL copied · Configure & connect Shadowrocket VPN",
+                              "链接已复制 · 请在 Shadowrocket 配置并开启 VPN");
+    self.refreshPhase = WLOCRefreshPhaseWaitOff;
+    self.countdownRemaining = kFlushCountdownSec;
+    self.earlyTurnOnWarning = NO;
+    self.pendingOpenTarget = openTarget;
+    self.openShadowrocketMode = openRocket;
+    self.openedTargetOnce = NO;
+
     [self activateAudioSession];
 
     if (![self ensureControllerAttached]) {
@@ -477,21 +751,24 @@ static void wloc_open_location_settings(void) {
 #pragma mark - Frame Rendering (CVPixelBuffer -> CMSampleBuffer)
 
 - (void)drawRefreshCardInRect:(CGRect)rect {
-    NSInteger elapsed = self.elapsedSeconds;
-    UIColor *bg = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:1.0];
+    BOOL isRestore = (self.currentMode == WLOCPiPGuideModeRestore);
+    WLOCRefreshPhase phase = self.refreshPhase;
+
+    UIColor *bg = (phase == WLOCRefreshPhaseDone)
+        ? [UIColor colorWithRed:0.06 green:0.20 blue:0.12 alpha:1.0]
+        : [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:1.0];
     [bg setFill];
     UIRectFill(rect);
 
-    BOOL isStep1 = (elapsed <= kStep1EndSec);
-    BOOL isStep2 = (elapsed > kStep1EndSec && elapsed <= kStep2EndSec);
-    BOOL isDone = (elapsed > kStep2EndSec);
-    BOOL isRestore = (self.currentMode == WLOCPiPGuideModeRestore);
-
-    UIColor *accent = isDone
-        ? [UIColor colorWithRed:0.20 green:0.78 blue:0.35 alpha:1.0]
-        : (isRestore
-           ? [UIColor colorWithRed:1.00 green:0.42 blue:0.25 alpha:1.0]
-           : [UIColor colorWithRed:0.18 green:0.55 blue:1.00 alpha:1.0]);
+    UIColor *accent = (phase == WLOCRefreshPhaseDone)
+        ? [UIColor colorWithRed:0.20 green:0.84 blue:0.42 alpha:1.0]
+        : (phase == WLOCRefreshPhaseWaitOn
+           ? [UIColor colorWithRed:0.26 green:0.80 blue:0.48 alpha:1.0]
+           : (self.earlyTurnOnWarning
+              ? [UIColor colorWithRed:1.00 green:0.62 blue:0.15 alpha:1.0]
+              : (isRestore
+                 ? [UIColor colorWithRed:1.00 green:0.42 blue:0.25 alpha:1.0]
+                 : [UIColor colorWithRed:0.18 green:0.55 blue:1.00 alpha:1.0])));
 
     [accent setFill];
     UIRectFill(CGRectMake(0, 0, rect.size.width, 7));
@@ -504,44 +781,61 @@ static void wloc_open_location_settings(void) {
     NSString *header = isRestore
         ? pl("wloc · Restore Real GPS", "wloc · 恢复真实定位")
         : pl("wloc · Refresh Guide", "wloc · 刷新定位指引");
-    NSDictionary *headerAttrs = @{
+    [header drawInRect:CGRectMake(36, 40, 330, 30) withAttributes:@{
         NSFontAttributeName: [UIFont systemFontOfSize:22 weight:UIFontWeightBold],
         NSForegroundColorAttributeName: accent
-    };
-    [header drawInRect:CGRectMake(36, 40, 330, 30) withAttributes:headerAttrs];
+    }];
 
     if (self.currentTargetName.length > 0 && !isRestore) {
         NSString *badge = self.currentTargetName;
         if (badge.length > 10) badge = [[badge substringToIndex:10] stringByAppendingString:@"…"];
         NSMutableParagraphStyle *rp = [NSMutableParagraphStyle new];
         rp.alignment = NSTextAlignmentRight;
-        NSDictionary *badgeAttrs = @{
+        [badge drawInRect:CGRectMake(340, 42, 184, 28) withAttributes:@{
             NSFontAttributeName: [UIFont systemFontOfSize:19 weight:UIFontWeightMedium],
             NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.65],
             NSParagraphStyleAttributeName: rp
-        };
-        [badge drawInRect:CGRectMake(340, 42, 184, 28) withAttributes:badgeAttrs];
+        }];
     }
 
-    NSString *mainText = nil;
+    NSString *mainText = @"";
+    NSString *footer = @"";
     CGFloat progress = 0.0;
-    if (isStep1) {
-        mainText = pl("① Turn OFF Location Services", "① 关闭「定位服务」总开关");
-        progress = (CGFloat)(elapsed + 1) / (CGFloat)(kStep1EndSec + 1) * 0.25;
-    } else if (isStep2) {
-        NSInteger remain = (kStep2EndSec + 1) - elapsed;
-        mainText = [NSString stringWithFormat:pl("② Keep OFF · Wait %lds to flush", "② 保持关闭清缓存 · 剩余 %lds"), (long)remain];
-        progress = 0.25 + (CGFloat)(elapsed - kStep1EndSec) / (CGFloat)(kStep2EndSec - kStep1EndSec) * 0.70;
-    } else {
-        mainText = pl("③ Turn ON Location Services ✓", "③ 重新打开「定位服务」✓");
-        progress = 1.0;
+
+    switch (phase) {
+        case WLOCRefreshPhaseWaitOff:
+            mainText = pl("① Turn OFF Location Services", "① 关闭「定位服务」总开关");
+            footer = self.earlyTurnOnWarning
+                ? pl("Turned ON too early — turn OFF again and wait 7s", "开启太早啦，请重新关闭并保持 7 秒")
+                : pl("Waiting for switch OFF · Privacy → Location Services", "等待检测到关闭 · 隐私与安全性 → 定位服务");
+            progress = 0.12;
+            break;
+
+        case WLOCRefreshPhaseCountdown: {
+            NSInteger remain = MAX(0, self.countdownRemaining);
+            mainText = [NSString stringWithFormat:pl("② Keep OFF · Wait %lds to flush", "② 已检测到关闭 · 保持 %lds"), (long)remain];
+            footer = pl("Do NOT turn back ON until countdown finishes", "倒计时结束前请勿提前打开");
+            progress = 0.18 + (CGFloat)(kFlushCountdownSec - remain) / (CGFloat)kFlushCountdownSec * 0.62;
+            break;
+        }
+
+        case WLOCRefreshPhaseWaitOn:
+            mainText = pl("③ Turn ON Location Services now", "③ 请重新打开「定位服务」");
+            footer = pl("Cache flushed! Waiting for switch ON…", "缓存已清空！等待检测到重新开启…");
+            progress = 0.85;
+            break;
+
+        case WLOCRefreshPhaseDone:
+            mainText = pl("✓ Refreshed! Check Apple Maps", "✓ 已刷新完成！打开地图查看蓝点");
+            footer = pl("Detected ON · PiP will close shortly", "已检测到重新开启 · 小窗即将自动关闭");
+            progress = 1.0;
+            break;
     }
 
-    NSDictionary *mainAttrs = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:30 weight:UIFontWeightHeavy],
+    [mainText drawInRect:CGRectMake(36, 98, rect.size.width - 72, 44) withAttributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:29 weight:UIFontWeightHeavy],
         NSForegroundColorAttributeName: UIColor.whiteColor
-    };
-    [mainText drawInRect:CGRectMake(36, 98, rect.size.width - 72, 44) withAttributes:mainAttrs];
+    }];
 
     CGRect barBgRect = CGRectMake(36, 162, rect.size.width - 72, 12);
     UIBezierPath *barBg = [UIBezierPath bezierPathWithRoundedRect:barBgRect cornerRadius:6];
@@ -554,17 +848,42 @@ static void wloc_open_location_settings(void) {
     [accent setFill];
     [barFill fill];
 
-    NSString *footer = isDone
-        ? pl("Done · Open Apple Maps to verify blue dot", "已完成 · 打开地图验证蓝点是否切换")
-        : pl("Privacy & Security → Location Services", "隐私与安全性 → 定位服务");
-    NSDictionary *footerAttrs = @{
-        NSFontAttributeName: [UIFont systemFontOfSize:20 weight:UIFontWeightMedium],
-        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.72]
-    };
-    [footer drawInRect:CGRectMake(36, 198, rect.size.width - 72, 30) withAttributes:footerAttrs];
+    [footer drawInRect:CGRectMake(36, 198, rect.size.width - 72, 30) withAttributes:@{
+        NSFontAttributeName: [UIFont systemFontOfSize:19.5 weight:UIFontWeightMedium],
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.78]
+    }];
 }
 
 - (void)drawRocketSetupCardInRect:(CGRect)rect {
+    if (self.setupCompleted) {
+        UIColor *bg = [UIColor colorWithRed:0.06 green:0.20 blue:0.12 alpha:1.0];
+        [bg setFill];
+        UIRectFill(rect);
+
+        UIColor *accent = [UIColor colorWithRed:0.20 green:0.84 blue:0.42 alpha:1.0];
+        [accent setFill];
+        UIRectFill(CGRectMake(0, 0, rect.size.width, 7));
+
+        UIBezierPath *inner = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(20, 26, rect.size.width - 40, rect.size.height - 52)
+                                                         cornerRadius:20];
+        [[UIColor colorWithWhite:1.0 alpha:0.07] setFill];
+        [inner fill];
+
+        [pl("wloc · Shadowrocket Setup", "wloc · 小火箭配置指引") drawInRect:CGRectMake(40, 48, rect.size.width - 80, 30) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:22 weight:UIFontWeightBold],
+            NSForegroundColorAttributeName: accent
+        }];
+        [pl("✓ Shadowrocket Connected! Return to wloc", "✓ 小火箭已连通！切回 wloc 开始定位") drawInRect:CGRectMake(40, 108, rect.size.width - 80, 56) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:28 weight:UIFontWeightHeavy],
+            NSForegroundColorAttributeName: UIColor.whiteColor
+        }];
+        [pl("All checks passed · PiP will close shortly", "桥接检测通过 · 小窗即将自动关闭") drawInRect:CGRectMake(40, 188, rect.size.width - 80, 30) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:20 weight:UIFontWeightMedium],
+            NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.80]
+        }];
+        return;
+    }
+
     UIColor *bg = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:1.0];
     [bg setFill];
     UIRectFill(rect);
@@ -573,7 +892,6 @@ static void wloc_open_location_settings(void) {
     [accent setFill];
     UIRectFill(CGRectMake(0, 0, rect.size.width, 7));
 
-    /* Header + Step badge */
     NSString *header = pl("wloc · Shadowrocket Setup", "wloc · 小火箭配置指引");
     [header drawInRect:CGRectMake(24, 18, 390, 28) withAttributes:@{
         NSFontAttributeName: [UIFont systemFontOfSize:21 weight:UIFontWeightBold],
@@ -590,12 +908,12 @@ static void wloc_open_location_settings(void) {
     }];
 
     NSArray<NSString *> *steps = @[
-        pl("1. Config → Module → + → Paste wloc.module",
-           "1. Config → Module → + → 粘贴订阅 Apple WLOC"),
-        pl("2. Config → Profile → HTTPS Decryption → ON",
-           "2. Config → 配置文件 → HTTPS Decryption → 开启"),
-        pl("3. Settings → VPN & Device Mgmt → Install CA",
-           "3. Settings → VPN & Device Mgmt → 安装 CA"),
+        pl("1. Config → Module → + → Paste URL",
+           "1. Config → Module → + → 粘贴模块链接"),
+        pl("2. Config → default.conf (ⓘ) → HTTPS Decryption ON",
+           "2. Config → default.conf (ⓘ) → 开启 HTTPS Decryption"),
+        pl("3. Install CA → Settings → VPN & Device Mgmt",
+           "3. 安装 CA → Settings → VPN & Device Mgmt"),
         pl("4. About → Certificate Trust Settings → Trust CA",
            "4. About → Certificate Trust Settings → 信任 CA")
     ];
@@ -625,19 +943,21 @@ static void wloc_open_location_settings(void) {
             ? UIColor.whiteColor
             : (done ? [UIColor colorWithRed:0.35 green:0.86 blue:0.48 alpha:0.9]
                     : [UIColor colorWithWhite:1.0 alpha:0.62]);
-        [line drawInRect:CGRectMake(32, y + 7, rect.size.width - 64, 26) withAttributes:@{
-            NSFontAttributeName: [UIFont systemFontOfSize:(active ? 18.5 : 17.0)
+        [line drawInRect:CGRectMake(30, y + 8, rect.size.width - 60, 24) withAttributes:@{
+            NSFontAttributeName: [UIFont systemFontOfSize:(active ? 17.5 : 16.5)
                                                    weight:(active ? UIFontWeightBold : UIFontWeightMedium)],
             NSForegroundColorAttributeName: fg
         }];
         y += rowH;
     }
 
-    NSString *footer = pl("Module URL copied · Tap Play/Pause for next step",
-                          "模块链接已复制 · 点播放/暂停切换下一步");
+    NSString *footer = self.setupLiveFooter.length > 0
+        ? self.setupLiveFooter
+        : pl("URL copied · Configure & connect Shadowrocket VPN",
+             "链接已复制 · 请在 Shadowrocket 配置并开启 VPN");
     [footer drawInRect:CGRectMake(24, 238, rect.size.width - 48, 24) withAttributes:@{
-        NSFontAttributeName: [UIFont systemFontOfSize:16.5 weight:UIFontWeightMedium],
-        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.65]
+        NSFontAttributeName: [UIFont systemFontOfSize:16.0 weight:UIFontWeightMedium],
+        NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.78]
     }];
 }
 
@@ -732,7 +1052,7 @@ static void wloc_open_location_settings(void) {
     self.startRequested = NO;
     self.pipActive = YES;
     self.pipStartedAt = CFAbsoluteTimeGetCurrent();
-    [self startModeTimer];
+    [self startModeMonitors];
     if (self.pendingOpenTarget && !self.openedTargetOnce) {
         self.openedTargetOnce = YES;
         __weak typeof(self) weakSelf = self;
@@ -763,6 +1083,7 @@ failedToStartPictureInPictureWithError:(NSError *)error {
     (void)pictureInPictureController;
     (void)playing;
     if (self.currentMode == WLOCPiPGuideModeRocketSetup &&
+        !self.setupCompleted &&
         (CFAbsoluteTimeGetCurrent() - self.pipStartedAt) > 0.6) {
         self.setupStepIndex = (self.setupStepIndex + 1) % 4;
         [self enqueueCurrentFrame];

@@ -1656,13 +1656,7 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
 }
 
 - (void)openLocationSettings {
-    NSURL *deep = [NSURL URLWithString:@"App-Prefs:root=Privacy&path=LOCATION"];
-    [UIApplication.sharedApplication openURL:deep options:@{} completionHandler:^(BOOL success) {
-        if (!success) {
-            NSURL *fallback = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
-            [UIApplication.sharedApplication openURL:fallback options:@{} completionHandler:nil];
-        }
-    }];
+    [WLOCPiPGuideManager openLocationServicesSettings];
 }
 
 - (void)clearAllFavorites {

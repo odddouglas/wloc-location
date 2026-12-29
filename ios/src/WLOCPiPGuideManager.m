@@ -111,6 +111,12 @@ static BOOL wloc_open_sensitive_url(NSString *urlString) {
 static void wloc_open_settings_candidates(NSArray<NSString *> *candidates, BOOL includeAppSettingsFallback) {
     for (NSString *candidate in candidates) {
         if (wloc_open_sensitive_url(candidate)) {
+            if ([candidate containsString:@"&path="]) {
+                NSString *retryURL = candidate;
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    (void)wloc_open_sensitive_url(retryURL);
+                });
+            }
             return;
         }
     }
@@ -122,25 +128,25 @@ static void wloc_open_settings_candidates(NSArray<NSString *> *candidates, BOOL 
 
 static void wloc_open_location_settings(void) {
     wloc_open_settings_candidates(@[
-        @"App-Prefs:root=Privacy&path=LOCATION",
         @"prefs:root=Privacy&path=LOCATION",
-        @"App-Prefs:root=LOCATION_SERVICES"
+        @"App-Prefs:root=Privacy&path=LOCATION",
+        @"prefs:root=LOCATION_SERVICES"
     ], YES);
 }
 
 static void wloc_open_profile_install_settings(void) {
     wloc_open_settings_candidates(@[
-        @"App-Prefs:root=General&path=ManagedConfigurationList",
         @"prefs:root=General&path=ManagedConfigurationList",
-        @"App-Prefs:root=General"
+        @"App-Prefs:root=General&path=ManagedConfigurationList",
+        @"prefs:root=General"
     ], NO);
 }
 
 static void wloc_open_cert_trust_settings(void) {
     wloc_open_settings_candidates(@[
-        @"App-Prefs:root=General&path=About/CERT_TRUST_SETTINGS",
         @"prefs:root=General&path=About/CERT_TRUST_SETTINGS",
-        @"App-Prefs:root=General&path=About"
+        @"App-Prefs:root=General&path=About/CERT_TRUST_SETTINGS",
+        @"prefs:root=General&path=About"
     ], NO);
 }
 

@@ -165,17 +165,57 @@ static int64_t wloc_device_boot_time_sec(void) {
     return NO;
 }
 
+- (NSArray<WLOCFavorite *> *)rawRecents {
+    NSArray *raw = [NSUserDefaults.standardUserDefaults arrayForKey:kRecentsKey];
+    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSMutableArray<WLOCFavorite *> *result = [NSMutableArray arrayWithCapacity:raw.count];
+    for (id item in raw) {
+        WLOCFavorite *entry = [WLOCFavorite fromDictionary:item];
+        if (entry) [result addObject:entry];
+    }
+    return result;
+}
+
+- (void)saveRecentsList:(NSArray<WLOCFavorite *> *)list {
+    NSMutableArray<NSDictionary *> *raw = [NSMutableArray arrayWithCapacity:list.count];
+    for (WLOCFavorite *item in list) {
+        [raw addObject:[item toDictionary]];
+    }
+    [NSUserDefaults.standardUserDefaults setObject:raw forKey:kRecentsKey];
+}
+
+- (void)insertIntoRecentsTop:(WLOCFavorite *)entry {
+    if (!entry) return;
+    NSMutableArray<WLOCFavorite *> *list = [[self rawRecents] mutableCopy];
+    for (NSInteger i = (NSInteger)list.count - 1; i >= 0; i--) {
+        WLOCFavorite *item = list[(NSUInteger)i];
+        if (fabs(item.latitude - entry.latitude) < 1e-4 && fabs(item.longitude - entry.longitude) < 1e-4) {
+            [list removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
+    [list insertObject:entry atIndex:0];
+    while (list.count > 5) {
+        [list removeLastObject];
+    }
+    [self saveRecentsList:list];
+}
+
 - (void)removeFavoriteAtLatitude:(double)latitude longitude:(double)longitude {
     NSMutableArray<WLOCFavorite *> *list = [self.favorites mutableCopy];
+    WLOCFavorite *removed = nil;
     BOOL changed = NO;
     for (NSInteger i = (NSInteger)list.count - 1; i >= 0; i--) {
         WLOCFavorite *fav = list[(NSUInteger)i];
         if (fabs(fav.latitude - latitude) < 1e-4 && fabs(fav.longitude - longitude) < 1e-4) {
+            if (!removed) removed = fav;
             [list removeObjectAtIndex:(NSUInteger)i];
             changed = YES;
         }
     }
-    if (changed) [self saveFavoritesList:list];
+    if (changed) {
+        [self saveFavoritesList:list];
+        if (removed) [self insertIntoRecentsTop:removed];
+    }
 }
 
 - (void)addFavoriteWithName:(NSString *)name
@@ -184,6 +224,12 @@ static int64_t wloc_device_boot_time_sec(void) {
                    accuracy:(NSInteger)accuracy
                randomRadius:(NSInteger)randomRadius {
     NSMutableArray<WLOCFavorite *> *list = [self.favorites mutableCopy];
+    for (NSInteger i = (NSInteger)list.count - 1; i >= 0; i--) {
+        WLOCFavorite *item = list[(NSUInteger)i];
+        if (fabs(item.latitude - latitude) < 1e-4 && fabs(item.longitude - longitude) < 1e-4) {
+            [list removeObjectAtIndex:(NSUInteger)i];
+        }
+    }
     WLOCFavorite *fav = [WLOCFavorite new];
     fav.identifier = NSUUID.UUID.UUIDString;
     NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
@@ -196,6 +242,16 @@ static int64_t wloc_device_boot_time_sec(void) {
     fav.createdAt = NSDate.date.timeIntervalSince1970;
     [list insertObject:fav atIndex:0];
     [self saveFavoritesList:list];
+    [self removeRecentAtLatitude:latitude longitude:longitude];
+}
+
+- (void)unfavoriteAtIndex:(NSUInteger)index {
+    NSMutableArray<WLOCFavorite *> *list = [self.favorites mutableCopy];
+    if (index >= list.count) return;
+    WLOCFavorite *fav = list[index];
+    [list removeObjectAtIndex:index];
+    [self saveFavoritesList:list];
+    [self insertIntoRecentsTop:fav];
 }
 
 - (void)deleteFavoriteAtIndex:(NSUInteger)index {
@@ -211,12 +267,18 @@ static int64_t wloc_device_boot_time_sec(void) {
 }
 
 - (NSArray<WLOCFavorite *> *)recents {
-    NSArray *raw = [NSUserDefaults.standardUserDefaults arrayForKey:kRecentsKey];
-    if (![raw isKindOfClass:NSArray.class]) return @[];
+    NSArray<WLOCFavorite *> *favs = self.favorites;
+    NSArray<WLOCFavorite *> *raw = [self rawRecents];
     NSMutableArray<WLOCFavorite *> *result = [NSMutableArray arrayWithCapacity:raw.count];
-    for (id item in raw) {
-        WLOCFavorite *entry = [WLOCFavorite fromDictionary:item];
-        if (entry) [result addObject:entry];
+    for (WLOCFavorite *entry in raw) {
+        BOOL isFav = NO;
+        for (WLOCFavorite *fav in favs) {
+            if (fabs(fav.latitude - entry.latitude) < 1e-4 && fabs(fav.longitude - entry.longitude) < 1e-4) {
+                isFav = YES;
+                break;
+            }
+        }
+        if (!isFav) [result addObject:entry];
     }
     return result;
 }
@@ -226,12 +288,8 @@ static int64_t wloc_device_boot_time_sec(void) {
                 longitude:(double)longitude
                  accuracy:(NSInteger)accuracy
              randomRadius:(NSInteger)randomRadius {
-    NSMutableArray<WLOCFavorite *> *list = [self.recents mutableCopy];
-    for (NSInteger i = (NSInteger)list.count - 1; i >= 0; i--) {
-        WLOCFavorite *item = list[(NSUInteger)i];
-        if (fabs(item.latitude - latitude) < 1e-4 && fabs(item.longitude - longitude) < 1e-4) {
-            [list removeObjectAtIndex:(NSUInteger)i];
-        }
+    if ([self isFavoritedAtLatitude:latitude longitude:longitude]) {
+        return;
     }
     WLOCFavorite *entry = [WLOCFavorite new];
     entry.identifier = NSUUID.UUID.UUIDString;
@@ -243,26 +301,38 @@ static int64_t wloc_device_boot_time_sec(void) {
     entry.accuracy = MAX(1, accuracy);
     entry.randomRadius = MAX(0, randomRadius);
     entry.createdAt = NSDate.date.timeIntervalSince1970;
-    [list insertObject:entry atIndex:0];
-    while (list.count > 5) {
-        [list removeLastObject];
+    [self insertIntoRecentsTop:entry];
+}
+
+- (void)favoriteRecentAtIndex:(NSUInteger)index {
+    NSArray<WLOCFavorite *> *list = self.recents;
+    if (index >= list.count) return;
+    WLOCFavorite *entry = list[index];
+    [self addFavoriteWithName:entry.name
+                     latitude:entry.latitude
+                    longitude:entry.longitude
+                     accuracy:entry.accuracy
+                 randomRadius:entry.randomRadius];
+}
+
+- (void)removeRecentAtLatitude:(double)latitude longitude:(double)longitude {
+    NSMutableArray<WLOCFavorite *> *list = [[self rawRecents] mutableCopy];
+    BOOL changed = NO;
+    for (NSInteger i = (NSInteger)list.count - 1; i >= 0; i--) {
+        WLOCFavorite *item = list[(NSUInteger)i];
+        if (fabs(item.latitude - latitude) < 1e-4 && fabs(item.longitude - longitude) < 1e-4) {
+            [list removeObjectAtIndex:(NSUInteger)i];
+            changed = YES;
+        }
     }
-    NSMutableArray<NSDictionary *> *raw = [NSMutableArray arrayWithCapacity:list.count];
-    for (WLOCFavorite *item in list) {
-        [raw addObject:[item toDictionary]];
-    }
-    [NSUserDefaults.standardUserDefaults setObject:raw forKey:kRecentsKey];
+    if (changed) [self saveRecentsList:list];
 }
 
 - (void)deleteRecentAtIndex:(NSUInteger)index {
-    NSMutableArray<WLOCFavorite *> *list = [self.recents mutableCopy];
+    NSArray<WLOCFavorite *> *list = self.recents;
     if (index < list.count) {
-        [list removeObjectAtIndex:index];
-        NSMutableArray<NSDictionary *> *raw = [NSMutableArray arrayWithCapacity:list.count];
-        for (WLOCFavorite *item in list) {
-            [raw addObject:[item toDictionary]];
-        }
-        [NSUserDefaults.standardUserDefaults setObject:raw forKey:kRecentsKey];
+        WLOCFavorite *target = list[index];
+        [self removeRecentAtLatitude:target.latitude longitude:target.longitude];
     }
 }
 

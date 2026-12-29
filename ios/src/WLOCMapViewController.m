@@ -1621,7 +1621,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         [WLOCStorage.shared removeFavoriteAtLatitude:self.selectedWGS.latitude longitude:self.selectedWGS.longitude];
         [self updateLocatePane];
         [self updateFavoriteItems];
-        [self showToast:ml("Removed from Favorites", "已取消收藏")];
+        [self showToast:ml("Moved to Recent", "已取消收藏（已移至最近使用）")];
         return;
     }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:ml("Add Favorite", "收藏当前位置")
@@ -2348,18 +2348,21 @@ static BOOL wloc_contains_cjk(NSString *text) {
     return cell;
 }
 
-- (nullable UISwipeActionsConfiguration *)swipeDeleteConfigForFavoritesTableAtIndexPath:(NSIndexPath *)indexPath {
+- (nullable UISwipeActionsConfiguration *)swipeToggleFavoriteConfigForFavoritesTableAtIndexPath:(NSIndexPath *)indexPath {
     BOOL isRecent = (indexPath.section == 1);
     if (!isRecent && self.favoriteItems.count == 0) return nil;
     if (isRecent && self.recentItems.count == 0) return nil;
     NSArray<WLOCFavorite *> *source = isRecent ? self.recentItems : self.favoriteItems;
     if ((NSUInteger)indexPath.row >= source.count) return nil;
 
-    NSString *title = isRecent ? ml("Delete", "删除") : ml("Unfavorite", "取消收藏");
-    NSString *symbol = isRecent ? @"trash" : @"star.slash";
+    NSString *title = isRecent ? ml("Favorite", "收藏") : ml("Unfavorite", "取消收藏");
+    NSString *symbol = isRecent ? @"star.fill" : @"star.slash";
+    UIColor *bgColor = isRecent
+        ? [UIColor colorWithRed:0.95 green:0.62 blue:0.08 alpha:1.0]
+        : UIColor.systemOrangeColor;
     NSUInteger rowIndex = (NSUInteger)indexPath.row;
     __weak typeof(self) weakSelf = self;
-    UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+    UIContextualAction *toggleAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
                                                                                title:title
                                                                              handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
         (void)action;
@@ -2370,18 +2373,22 @@ static BOOL wloc_contains_cjk(NSString *text) {
             return;
         }
         if (isRecent) {
-            [WLOCStorage.shared deleteRecentAtIndex:rowIndex];
+            [WLOCStorage.shared favoriteRecentAtIndex:rowIndex];
+            [s updateFavoriteItems];
+            [s updateLocatePane];
+            [s showToast:ml("Added to Favorites", "已加入收藏")];
         } else {
-            [WLOCStorage.shared deleteFavoriteAtIndex:rowIndex];
+            [WLOCStorage.shared unfavoriteAtIndex:rowIndex];
+            [s updateFavoriteItems];
+            [s updateLocatePane];
+            [s showToast:ml("Moved to Recent", "已移至最近使用")];
         }
-        [s updateFavoriteItems];
-        [s updateLocatePane];
         completionHandler(YES);
     }];
-    deleteAction.backgroundColor = UIColor.systemRedColor;
-    deleteAction.image = [UIImage systemImageNamed:symbol];
+    toggleAction.backgroundColor = bgColor;
+    toggleAction.image = [UIImage systemImageNamed:symbol];
 
-    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[deleteAction]];
+    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[toggleAction]];
     cfg.performsFirstActionWithFullSwipe = YES;
     return cfg;
 }
@@ -2389,13 +2396,13 @@ static BOOL wloc_contains_cjk(NSString *text) {
 - (nullable UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
 leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView != self.favoritesTable) return nil;
-    return [self swipeDeleteConfigForFavoritesTableAtIndexPath:indexPath];
+    return [self swipeToggleFavoriteConfigForFavoritesTableAtIndexPath:indexPath];
 }
 
 - (nullable UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
 trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView != self.favoritesTable) return nil;
-    return [self swipeDeleteConfigForFavoritesTableAtIndexPath:indexPath];
+    return [self swipeToggleFavoriteConfigForFavoritesTableAtIndexPath:indexPath];
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -2410,11 +2417,11 @@ commitEditingStyle:(UITableViewCellEditingStyle)editingStyle
 forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView != self.favoritesTable || editingStyle != UITableViewCellEditingStyleDelete) return;
     if (indexPath.section == 0 && (NSUInteger)indexPath.row < self.favoriteItems.count) {
-        [WLOCStorage.shared deleteFavoriteAtIndex:(NSUInteger)indexPath.row];
+        [WLOCStorage.shared unfavoriteAtIndex:(NSUInteger)indexPath.row];
         [self updateFavoriteItems];
         [self updateLocatePane];
     } else if (indexPath.section == 1 && (NSUInteger)indexPath.row < self.recentItems.count) {
-        [WLOCStorage.shared deleteRecentAtIndex:(NSUInteger)indexPath.row];
+        [WLOCStorage.shared favoriteRecentAtIndex:(NSUInteger)indexPath.row];
         [self updateFavoriteItems];
         [self updateLocatePane];
     }

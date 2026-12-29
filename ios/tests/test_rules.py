@@ -48,7 +48,7 @@ def main():
         raise SystemExit('No C compiler found (gcc/cc)')
 
     with tempfile.TemporaryDirectory(prefix='wloc-rules-test-') as tmp:
-        temp = Path(tmp)
+        temp = Path(tmp).resolve()
         sample = temp / 'sample.sqlite3'
         live = temp / 'live.sqlite3'
         backup = temp / 'backup.sqlite3'

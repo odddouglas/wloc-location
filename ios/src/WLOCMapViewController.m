@@ -2274,7 +2274,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (tableView == self.searchDropdownTable) return nil;
     if (section == 1 && self.recentItems.count > 0) {
-        return ml("Recent (5)", "最近使用 (5)");
+        return [NSString stringWithFormat:ml("Recent (%lu)", "最近使用 (%lu)"), (unsigned long)self.recentItems.count];
     }
     return nil;
 }
@@ -2348,18 +2348,73 @@ static BOOL wloc_contains_cjk(NSString *text) {
     return cell;
 }
 
+- (nullable UISwipeActionsConfiguration *)swipeDeleteConfigForFavoritesTableAtIndexPath:(NSIndexPath *)indexPath {
+    BOOL isRecent = (indexPath.section == 1);
+    if (!isRecent && self.favoriteItems.count == 0) return nil;
+    if (isRecent && self.recentItems.count == 0) return nil;
+    NSArray<WLOCFavorite *> *source = isRecent ? self.recentItems : self.favoriteItems;
+    if ((NSUInteger)indexPath.row >= source.count) return nil;
+
+    NSString *title = isRecent ? ml("Delete", "删除") : ml("Unfavorite", "取消收藏");
+    NSString *symbol = isRecent ? @"trash" : @"star.slash";
+    NSUInteger rowIndex = (NSUInteger)indexPath.row;
+    __weak typeof(self) weakSelf = self;
+    UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleNormal
+                                                                               title:title
+                                                                             handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+        (void)action;
+        (void)sourceView;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) {
+            completionHandler(NO);
+            return;
+        }
+        if (isRecent) {
+            [WLOCStorage.shared deleteRecentAtIndex:rowIndex];
+        } else {
+            [WLOCStorage.shared deleteFavoriteAtIndex:rowIndex];
+        }
+        [s updateFavoriteItems];
+        [s updateLocatePane];
+        completionHandler(YES);
+    }];
+    deleteAction.backgroundColor = UIColor.systemRedColor;
+    deleteAction.image = [UIImage systemImageNamed:symbol];
+
+    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[deleteAction]];
+    cfg.performsFirstActionWithFullSwipe = YES;
+    return cfg;
+}
+
+- (nullable UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView != self.favoritesTable) return nil;
+    return [self swipeDeleteConfigForFavoritesTableAtIndexPath:indexPath];
+}
+
+- (nullable UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
+trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView != self.favoritesTable) return nil;
+    return [self swipeDeleteConfigForFavoritesTableAtIndexPath:indexPath];
+}
+
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    return (tableView == self.favoritesTable && indexPath.section == 0 && self.favoriteItems.count > 0);
+    if (tableView != self.favoritesTable) return NO;
+    if (indexPath.section == 0) return (self.favoriteItems.count > 0);
+    if (indexPath.section == 1) return (self.recentItems.count > 0);
+    return NO;
 }
 
 - (void)tableView:(UITableView *)tableView
 commitEditingStyle:(UITableViewCellEditingStyle)editingStyle
 forRowAtIndexPath:(NSIndexPath *)indexPath {
-    if (tableView == self.favoritesTable &&
-        indexPath.section == 0 &&
-        editingStyle == UITableViewCellEditingStyleDelete &&
-        (NSUInteger)indexPath.row < self.favoriteItems.count) {
+    if (tableView != self.favoritesTable || editingStyle != UITableViewCellEditingStyleDelete) return;
+    if (indexPath.section == 0 && (NSUInteger)indexPath.row < self.favoriteItems.count) {
         [WLOCStorage.shared deleteFavoriteAtIndex:(NSUInteger)indexPath.row];
+        [self updateFavoriteItems];
+        [self updateLocatePane];
+    } else if (indexPath.section == 1 && (NSUInteger)indexPath.row < self.recentItems.count) {
+        [WLOCStorage.shared deleteRecentAtIndex:(NSUInteger)indexPath.row];
         [self updateFavoriteItems];
         [self updateLocatePane];
     }
@@ -2380,51 +2435,9 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<WLOCFavorite *> *source = isRecent ? self.recentItems : self.favoriteItems;
     if ((NSUInteger)indexPath.row >= source.count) return;
     WLOCFavorite *fav = source[(NSUInteger)indexPath.row];
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:fav.name
-                                                                   message:[NSString stringWithFormat:@"%.6f, %.6f", fav.latitude, fav.longitude]
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    __weak typeof(self) weakSelf = self;
-    [sheet addAction:[UIAlertAction actionWithTitle:ml("Apply Now", "立即生效") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        (void)action;
-        __strong typeof(weakSelf) s = weakSelf;
-        if (!s) return;
-        [WLOCBridgeClient.shared saveLongitude:fav.longitude
-                                      latitude:fav.latitude
-                                      accuracy:fav.accuracy
-                                  randomRadius:fav.randomRadius
-                                    completion:^(BOOL success, NSString *err) {
-            if (success) {
-                [WLOCStorage.shared addRecentWithName:fav.name
-                                             latitude:fav.latitude
-                                            longitude:fav.longitude
-                                             accuracy:fav.accuracy
-                                         randomRadius:fav.randomRadius];
-                [s selectCoordinate:CLLocationCoordinate2DMake(fav.latitude, fav.longitude) name:fav.name address:nil];
-                [s updateFavoriteItems];
-                [s setBridgeState:WLOCBridgeStateActive message:[NSString stringWithFormat:ml("Active: %.6f, %.6f", "已生效：%.6f, %.6f"), fav.latitude, fav.longitude]];
-                [s syncWidgetSnapshot];
-                [s showToast:ml("Applied spot", "已切换到该位置")];
-            } else {
-                [s showAlert:ml("Save Failed", "写入失败") message:err ?: @""];
-            }
-        }];
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:ml("Show on Map", "在地图上查看") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        (void)action;
-        [self selectCoordinate:CLLocationCoordinate2DMake(fav.latitude, fav.longitude) name:fav.name address:nil];
-        self.modeSegment.selectedSegmentIndex = 0;
-        [self modeSegmentChanged];
-    }]];
-    if (!isRecent) {
-        [sheet addAction:[UIAlertAction actionWithTitle:ml("Delete", "删除") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-            (void)action;
-            [WLOCStorage.shared deleteFavoriteAtIndex:(NSUInteger)indexPath.row];
-            [self updateFavoriteItems];
-            [self updateLocatePane];
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
-    [self presentViewController:sheet animated:YES completion:nil];
+    [self selectCoordinate:CLLocationCoordinate2DMake(fav.latitude, fav.longitude) name:fav.name address:nil];
+    self.modeSegment.selectedSegmentIndex = 0;
+    [self modeSegmentChanged];
 }
 
 @end

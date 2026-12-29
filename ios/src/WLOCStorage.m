@@ -254,6 +254,18 @@ static int64_t wloc_device_boot_time_sec(void) {
     [NSUserDefaults.standardUserDefaults setObject:raw forKey:kRecentsKey];
 }
 
+- (void)deleteRecentAtIndex:(NSUInteger)index {
+    NSMutableArray<WLOCFavorite *> *list = [self.recents mutableCopy];
+    if (index < list.count) {
+        [list removeObjectAtIndex:index];
+        NSMutableArray<NSDictionary *> *raw = [NSMutableArray arrayWithCapacity:list.count];
+        for (WLOCFavorite *item in list) {
+            [raw addObject:[item toDictionary]];
+        }
+        [NSUserDefaults.standardUserDefaults setObject:raw forKey:kRecentsKey];
+    }
+}
+
 - (void)clearRecents {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kRecentsKey];
 }

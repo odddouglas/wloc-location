@@ -42,6 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
                 longitude:(double)longitude
                  accuracy:(NSInteger)accuracy
              randomRadius:(NSInteger)randomRadius;
+- (void)deleteRecentAtIndex:(NSUInteger)index;
 - (void)clearRecents;
 
 - (void)markRuleModifiedWithAction:(NSString *)action;

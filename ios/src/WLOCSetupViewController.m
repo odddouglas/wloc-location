@@ -6,11 +6,6 @@
 #include "localization.h"
 
 static NSString *const kWLOCModuleURL = @"https://raw.githubusercontent.com/odddouglas/wloc-location/refs/heads/main/modules/wloc.module";
-static NSString *const kAntiUpdateModuleURL = @"https://raw.githubusercontent.com/odddouglas/wloc-location/refs/heads/main/modules/wloc-anti-update.module";
-static NSString *const kRejectRules =
-    @"DOMAIN-SUFFIX,gdmf.apple.com,REJECT\n"
-    @"DOMAIN-SUFFIX,gdmf-ados.apple.com,REJECT\n"
-    @"DOMAIN-SUFFIX,updates-http.cdn-apple.com,REJECT";
 
 static NSString *sl(const char *en, const char *zh) {
     return [NSString stringWithUTF8String:wloc_text(en, zh)];
@@ -123,45 +118,30 @@ static NSString *sl(const char *en, const char *zh) {
     UIView *trustdCard = [self makeCard:sl("1. trustd Pinning Rule (v131 / TrollStore)", "1. trustd 证书锁定规则（v131 / 巨魔）")
                                   views:@[topRuleRow, applyRow, self.logView]];
 
-    /* 2. Shadowrocket pairing card */
+    /* 2. Shadowrocket pairing card (streamlined: 1 hero guided flow + 2 utilities) */
     self.bridgeStatusLabel = [UILabel new];
     self.bridgeStatusLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
     self.bridgeStatusLabel.textColor = UIColor.secondaryLabelColor;
     self.bridgeStatusLabel.numberOfLines = 0;
     self.bridgeStatusLabel.text = sl("Bridge not tested yet.", "尚未测试小火箭桥接状态。");
 
-    UIButton *testBridgeBtn = [self tintedBtn:sl("Test Shadowrocket Bridge", "测试小火箭桥接")
-                                        color:UIColor.systemGreenColor
-                                       action:@selector(testBridge)];
-    UIButton *copyModuleBtn = [self tintedBtn:sl("WLOC Module", "复制 WLOC 模块")
-                                        color:UIColor.systemBlueColor
-                                       action:@selector(copyWLOCModule)];
-    UIButton *copyAntiBtn = [self tintedBtn:sl("Anti-Update", "复制防热更模块")
-                                      color:UIColor.systemBlueColor
-                                     action:@selector(copyAntiUpdateModule)];
-    UIButton *copyRulesBtn = [self tintedBtn:sl("Copy 3 Rules", "复制 3 条规则")
-                                       color:UIColor.systemIndigoColor
-                                      action:@selector(copyRejectRules)];
-    UIButton *openRocketBtn = [self tintedBtn:sl("Open Shadowrocket", "打开小火箭")
-                                        color:UIColor.systemTealColor
-                                       action:@selector(openShadowrocket)];
-
-    UIStackView *moduleRow = [[UIStackView alloc] initWithArrangedSubviews:@[copyModuleBtn, copyAntiBtn]];
-    moduleRow.axis = UILayoutConstraintAxisHorizontal;
-    moduleRow.distribution = UIStackViewDistributionFillEqually;
-    moduleRow.spacing = 8;
-
-    UIStackView *openRow = [[UIStackView alloc] initWithArrangedSubviews:@[copyRulesBtn, openRocketBtn]];
-    openRow.axis = UILayoutConstraintAxisHorizontal;
-    openRow.distribution = UIStackViewDistributionFillEqually;
-    openRow.spacing = 8;
-
-    UIButton *setupPipBtn = [self tintedBtn:sl("Setup PiP Guide (Open Shadowrocket)", "小火箭配置小窗指引（自动跳转）")
+    UIButton *setupPipBtn = [self tintedBtn:sl("Guided Shadowrocket Setup (PiP)", "一键配置小火箭（小窗指引）")
                                       color:UIColor.systemIndigoColor
                                      action:@selector(launchRocketSetupPiP)];
+    UIButton *testBridgeBtn = [self tintedBtn:sl("Test Bridge", "测试桥接")
+                                        color:UIColor.systemGreenColor
+                                       action:@selector(testBridge)];
+    UIButton *copyModuleBtn = [self tintedBtn:sl("Copy Module URL", "复制模块地址")
+                                        color:UIColor.systemBlueColor
+                                       action:@selector(copyWLOCModule)];
+
+    UIStackView *utilRow = [[UIStackView alloc] initWithArrangedSubviews:@[testBridgeBtn, copyModuleBtn]];
+    utilRow.axis = UILayoutConstraintAxisHorizontal;
+    utilRow.distribution = UIStackViewDistributionFillEqually;
+    utilRow.spacing = 8;
 
     UIView *rocketCard = [self makeCard:sl("2. Shadowrocket Pairing", "2. 小火箭联动配置")
-                                  views:@[testBridgeBtn, self.bridgeStatusLabel, setupPipBtn, moduleRow, openRow]];
+                                  views:@[setupPipBtn, self.bridgeStatusLabel, utilRow]];
 
     /* 3. Preferences card */
     UILabel *gcjLabel = [UILabel new];
@@ -382,24 +362,6 @@ static NSString *sl(const char *en, const char *zh) {
 
 - (void)copyWLOCModule {
     [self copyText:kWLOCModuleURL title:sl("WLOC Module URL Copied", "已复制 WLOC 模块地址")];
-}
-
-- (void)copyAntiUpdateModule {
-    [self copyText:kAntiUpdateModuleURL title:sl("Anti-Update Module Copied", "已复制防热更模块地址")];
-}
-
-- (void)copyRejectRules {
-    [self copyText:kRejectRules title:sl("REJECT Rules Copied", "已复制 3 条 REJECT 规则")];
-}
-
-- (void)openShadowrocket {
-    NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
-    if ([UIApplication.sharedApplication canOpenURL:url]) {
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-    } else {
-        [self showAlert:sl("Shadowrocket Not Found", "未检测到小火箭")
-                message:sl("Install Shadowrocket from a non-CN App Store first.", "请先从外区 App Store 安装正版 Shadowrocket。")];
-    }
 }
 
 @end

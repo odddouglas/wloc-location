@@ -9,7 +9,6 @@
 #include <math.h>
 
 static NSString *const kWLOCModuleURL = @"https://raw.githubusercontent.com/odddouglas/wloc-location/refs/heads/main/modules/wloc.module";
-static NSString *const kAntiUpdateModuleURL = @"https://raw.githubusercontent.com/odddouglas/wloc-location/refs/heads/main/modules/wloc-anti-update.module";
 
 static NSString *ml(const char *en, const char *zh) {
     return [NSString stringWithUTF8String:wloc_text(en, zh)];
@@ -127,6 +126,9 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
 
 /* Rocket pane */
 @property(nonatomic, strong) UILabel *rocketStatusLabel;
+@property(nonatomic, strong) UIButton *rocketPrimaryButton;
+@property(nonatomic) BOOL awaitingRocketSetupReturn;
+@property(nonatomic) BOOL hasBecameActiveOnce;
 
 /* Toast */
 @property(nonatomic, strong) UIView *toastView;
@@ -168,6 +170,10 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     [NSNotificationCenter.defaultCenter addObserver:self
                                            selector:@selector(handleActiveChanged)
                                                name:WLOCActiveLocationDidChangeNotification
+                                             object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleAppDidBecomeActive)
+                                               name:UIApplicationDidBecomeActiveNotification
                                              object:nil];
 
     [self buildMap];
@@ -717,38 +723,51 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
 
 - (UIView *)buildRocketPane {
     self.rocketStatusLabel = [UILabel new];
-    self.rocketStatusLabel.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
+    self.rocketStatusLabel.font = [UIFont monospacedSystemFontOfSize:12.5 weight:UIFontWeightMedium];
     self.rocketStatusLabel.textColor = UIColor.secondaryLabelColor;
     self.rocketStatusLabel.numberOfLines = 2;
+    self.rocketStatusLabel.textAlignment = NSTextAlignmentCenter;
     self.rocketStatusLabel.text = ml("Powered by Shadowrocket MITM bridge", "底层通过 Shadowrocket MITM 桥接注入");
 
-    UIButton *testBtn = [self softCapsuleButton:ml("Test Bridge", "测试桥接") symbol:@"bolt.horizontal" color:UIColor.systemGreenColor action:@selector(refreshActiveLocation)];
-    UIButton *openBtn = [self softCapsuleButton:ml("Open App", "打开小火箭") symbol:@"arrow.up.right.square" color:UIColor.systemTealColor action:@selector(openShadowrocket)];
-    UIButton *modBtn = [self softCapsuleButton:ml("Copy Module", "复制主模块") symbol:@"doc.on.doc" color:UIColor.systemBlueColor action:@selector(copyWLOCModule)];
-    UIButton *setupPipBtn = [self softCapsuleButton:ml("Setup PiP", "配置小窗指引") symbol:@"list.bullet.rectangle" color:UIColor.systemIndigoColor action:@selector(launchRocketSetupPiP)];
+    UIButtonConfiguration *heroCfg = [UIButtonConfiguration tintedButtonConfiguration];
+    heroCfg.title = ml("Guided Shadowrocket Setup (PiP)", "一键配置小火箭（小窗指引）");
+    heroCfg.baseBackgroundColor = UIColor.systemIndigoColor;
+    heroCfg.baseForegroundColor = UIColor.systemIndigoColor;
+    heroCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    heroCfg.image = [UIImage systemImageNamed:@"pip.enter" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]];
+    heroCfg.imagePadding = 6;
+    heroCfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *inc) {
+        NSMutableDictionary *d = [inc mutableCopy];
+        d[NSFontAttributeName] = [UIFont systemFontOfSize:15.5 weight:UIFontWeightSemibold];
+        return d;
+    };
+    self.rocketPrimaryButton = [UIButton buttonWithConfiguration:heroCfg primaryAction:nil];
+    self.rocketPrimaryButton.layer.cornerRadius = 24;
+    self.rocketPrimaryButton.layer.borderWidth = 1.0;
+    self.rocketPrimaryButton.layer.borderColor = [UIColor.systemIndigoColor colorWithAlphaComponent:0.35].CGColor;
+    [self.rocketPrimaryButton addTarget:self action:@selector(rocketPrimaryAction) forControlEvents:UIControlEventTouchUpInside];
+    [self.rocketPrimaryButton.heightAnchor constraintEqualToConstant:48].active = YES;
 
-    UIStackView *row1 = [[UIStackView alloc] initWithArrangedSubviews:@[testBtn, openBtn]];
-    row1.axis = UILayoutConstraintAxisHorizontal;
-    row1.distribution = UIStackViewDistributionFillEqually;
-    row1.spacing = 8;
-
-    UIStackView *row2 = [[UIStackView alloc] initWithArrangedSubviews:@[modBtn, setupPipBtn]];
-    row2.axis = UILayoutConstraintAxisHorizontal;
-    row2.distribution = UIStackViewDistributionFillEqually;
-    row2.spacing = 8;
-
-    UIButton *pipBtn = [self softCapsuleButton:ml("PiP Refresh Guide", "画中画小窗刷新指引") symbol:@"pip.enter" color:UIColor.systemBlueColor action:@selector(launchPiPRefreshGuide)];
+    UIButton *recheckBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [recheckBtn setTitle:ml("Re-check", "重新检测") forState:UIControlStateNormal];
+    recheckBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    recheckBtn.tintColor = UIColor.secondaryLabelColor;
+    [recheckBtn addTarget:self action:@selector(refreshActiveLocation) forControlEvents:UIControlEventTouchUpInside];
 
     UIButton *manageBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [manageBtn setTitle:ml("Manage trustd rules & full logs →", "管理 trustd 规则与完整诊断日志 →") forState:UIControlStateNormal];
+    [manageBtn setTitle:ml("trustd & Logs →", "trustd 规则与日志 →") forState:UIControlStateNormal];
     manageBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
     manageBtn.tintColor = UIColor.systemBlueColor;
     [manageBtn addTarget:self action:@selector(openSetupSheet) forControlEvents:UIControlEventTouchUpInside];
-    [manageBtn.heightAnchor constraintEqualToConstant:30].active = YES;
 
-    UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[self.rocketStatusLabel, row1, row2, pipBtn, manageBtn]];
+    UIStackView *linkRow = [[UIStackView alloc] initWithArrangedSubviews:@[recheckBtn, manageBtn]];
+    linkRow.axis = UILayoutConstraintAxisHorizontal;
+    linkRow.distribution = UIStackViewDistributionEqualSpacing;
+    [linkRow.heightAnchor constraintEqualToConstant:30].active = YES;
+
+    UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[self.rocketStatusLabel, self.rocketPrimaryButton, linkRow]];
     pane.axis = UILayoutConstraintAxisVertical;
-    pane.spacing = 10;
+    pane.spacing = 12;
     return pane;
 }
 
@@ -810,16 +829,22 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
 
 - (void)setBridgeState:(WLOCBridgeState)state message:(nullable NSString *)message {
     self.bridgeState = state;
+    UIColor *heroColor = UIColor.systemIndigoColor;
+    NSString *heroTitle = ml("Guided Shadowrocket Setup (PiP)", "一键配置小火箭（小窗指引）");
     switch (state) {
         case WLOCBridgeStateActive:
             self.statusDot.backgroundColor = UIColor.systemGreenColor;
             self.statusLabel.text = ml("Active", "已生效");
             self.rocketStatusLabel.textColor = UIColor.systemGreenColor;
+            heroColor = UIColor.systemGreenColor;
+            heroTitle = ml("PiP Refresh Location", "小窗刷新定位");
             break;
         case WLOCBridgeStateReady:
             self.statusDot.backgroundColor = UIColor.systemBlueColor;
             self.statusLabel.text = ml("Ready", "就绪");
             self.rocketStatusLabel.textColor = UIColor.systemBlueColor;
+            heroColor = UIColor.systemBlueColor;
+            heroTitle = ml("PiP Refresh Location", "小窗刷新定位");
             break;
         case WLOCBridgeStateOffline:
             self.statusDot.backgroundColor = UIColor.systemOrangeColor;
@@ -833,9 +858,25 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
             self.rocketStatusLabel.textColor = UIColor.secondaryLabelColor;
             break;
     }
+    if (self.rocketPrimaryButton) {
+        UIButtonConfiguration *cfg = self.rocketPrimaryButton.configuration;
+        cfg.title = heroTitle;
+        cfg.baseBackgroundColor = heroColor;
+        cfg.baseForegroundColor = heroColor;
+        self.rocketPrimaryButton.configuration = cfg;
+        self.rocketPrimaryButton.layer.borderColor = [heroColor colorWithAlphaComponent:0.35].CGColor;
+    }
     if (message) {
         self.rocketStatusLabel.text = message;
     }
+}
+
+- (void)handleAppDidBecomeActive {
+    if (!self.hasBecameActiveOnce) {
+        self.hasBecameActiveOnce = YES;
+        return;
+    }
+    [self refreshActiveLocation];
 }
 
 - (void)handleActiveChanged {
@@ -1036,8 +1077,13 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     [WLOCBridgeClient.shared queryActiveWithCompletion:^(WLOCActiveLocation *active, BOOL hasSaved, NSString *err) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
+        BOOL wasAwaitingReturn = s.awaitingRocketSetupReturn;
+        s.awaitingRocketSetupReturn = NO;
         if (err) {
-            [s setBridgeState:WLOCBridgeStateOffline message:ml("Bridge offline — tap Setup to check", "未连接小火箭 — 请点右上角齿轮检查配置")];
+            [s setBridgeState:WLOCBridgeStateOffline message:ml("Bridge offline — tap button below to configure", "未连接小火箭 — 点下方按钮跟随小窗配置")];
+            if (wasAwaitingReturn) {
+                [s showToast:ml("Bridge still offline — check VPN & MITM", "尚未连上小火箭，请确认已开启 VPN 和 MITM")];
+            }
             return;
         }
         if (hasSaved && active) {
@@ -1045,6 +1091,14 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
             [s setBridgeState:WLOCBridgeStateActive message:msg];
         } else {
             [s setBridgeState:WLOCBridgeStateReady message:ml("Bridge OK · Pass-through (real GPS)", "桥接正常 · 透传真实定位")];
+        }
+        if (wasAwaitingReturn) {
+            if ([WLOCPiPGuideManager.shared isActive]) {
+                [WLOCPiPGuideManager.shared stopGuide];
+            }
+            s.modeSegment.selectedSegmentIndex = 0;
+            [s modeSegmentChanged];
+            [s showToast:ml("✓ Shadowrocket connected! Ready to locate.", "✓ 小火箭已连通，可以开始定位了")];
         }
     }];
 }
@@ -1214,7 +1268,16 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     [self presentViewController:nav animated:YES completion:nil];
 }
 
+- (void)rocketPrimaryAction {
+    if (self.bridgeState == WLOCBridgeStateReady || self.bridgeState == WLOCBridgeStateActive) {
+        [self launchPiPRefreshGuide];
+    } else {
+        [self launchRocketSetupPiP];
+    }
+}
+
 - (void)launchRocketSetupPiP {
+    self.awaitingRocketSetupReturn = YES;
     UIPasteboard.generalPasteboard.string = kWLOCModuleURL;
     [self showToast:ml("Module URL copied · Starting Setup PiP", "已复制模块链接 · 正在打开配置小窗")];
     [WLOCPiPGuideManager.shared startRocketSetupGuideAndOpenShadowrocket:YES];
@@ -1235,25 +1298,6 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
             [UIApplication.sharedApplication openURL:fallback options:@{} completionHandler:nil];
         }
     }];
-}
-
-- (void)copyWLOCModule {
-    UIPasteboard.generalPasteboard.string = kWLOCModuleURL;
-    [self showToast:ml("Copied wloc.module URL", "已复制 wloc.module 地址")];
-}
-
-- (void)copyAntiUpdateModule {
-    UIPasteboard.generalPasteboard.string = kAntiUpdateModuleURL;
-    [self showToast:ml("Copied wloc-anti-update.module URL", "已复制防热更模块地址")];
-}
-
-- (void)openShadowrocket {
-    NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
-    if ([UIApplication.sharedApplication canOpenURL:url]) {
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-    } else {
-        [self showToast:ml("Shadowrocket not installed", "未检测到小火箭")];
-    }
 }
 
 - (void)clearAllFavorites {

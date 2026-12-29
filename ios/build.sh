@@ -64,7 +64,7 @@ if [[ "$use_macos_toolchain" -eq 1 ]]; then
 
     "$clang" -target arm64-apple-ios15.0 -isysroot "$sdk" \
         -o "$bundle/wloc" "${app_objects[@]}" \
-        -L"$swift_lib_dir" -Xlinker -rpath -Xlinker /usr/lib/swift \
+        -L"$sdk/usr/lib/swift" -L"$swift_lib_dir" -Xlinker -rpath -Xlinker /usr/lib/swift \
         -framework UIKit -framework Foundation -framework CoreGraphics -framework MapKit \
         -framework CoreLocation -framework Security -framework CoreFoundation \
         -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreVideo \
@@ -117,7 +117,7 @@ fi
 if [[ "$use_macos_toolchain" -eq 1 ]]; then
     mkdir -p "$widget_bundle"
     "$swiftc" -parse-as-library -application-extension -target arm64-apple-ios15.0 -sdk "$sdk" -O \
-        -Xlinker -e -Xlinker _NSExtensionMain \
+        -Xlinker -rpath -Xlinker /usr/lib/swift \
         -framework WidgetKit -framework SwiftUI -framework Foundation -framework UIKit \
         "widget/WLOCWidget.swift" -o "$widget_bundle/wlocWidget"
     cp widget/Info.plist "$widget_bundle/Info.plist"

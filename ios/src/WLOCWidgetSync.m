@@ -108,7 +108,7 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
 
     MKMapSnapshotOptions *opts = [MKMapSnapshotOptions new];
     opts.region = MKCoordinateRegionMakeWithDistance(displayCoord, 1600, 1600);
-    opts.size = CGSizeMake(480, 240);
+    opts.size = CGSizeMake(360, 180);
     opts.scale = 2.0;
     opts.showsBuildings = YES;
 

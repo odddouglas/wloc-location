@@ -81,6 +81,28 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     WLOCBridgeStateActive
 };
 
+@interface WLOCSearchResult : NSObject
+@property(nonatomic, copy) NSString *name;
+@property(nonatomic, copy) NSString *address;
+@property(nonatomic) double latitude;
+@property(nonatomic) double longitude;
+@property(nonatomic) BOOL isPureWGS84;
+@end
+
+@implementation WLOCSearchResult
+@end
+
+static BOOL wloc_contains_cjk(NSString *text) {
+    NSUInteger len = text.length;
+    for (NSUInteger i = 0; i < len; i++) {
+        unichar ch = [text characterAtIndex:i];
+        if ((ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3400 && ch <= 0x4DBF)) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
 @interface WLOCMapViewController () <MKMapViewDelegate, CLLocationManagerDelegate, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 
 @property(nonatomic, strong) MKMapView *mapView;
@@ -94,7 +116,7 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
 @property(nonatomic, strong) UITextField *searchField;
 @property(nonatomic, strong) UIView *searchDropdownContainer;
 @property(nonatomic, strong) UITableView *searchDropdownTable;
-@property(nonatomic, strong) NSArray<MKMapItem *> *searchResults;
+@property(nonatomic, strong) NSArray<WLOCSearchResult *> *searchResults;
 
 /* Top-left floating status capsule */
 @property(nonatomic, strong) UIView *statusDot;
@@ -1751,39 +1773,162 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
         }
         MKLocalSearchRequest *req = [MKLocalSearchRequest new];
         req.naturalLanguageQuery = text;
-        req.region = s.mapView.region;
+        /* Global search without restricting req.region to the zoomed-in 1.8km map viewport */
         MKLocalSearch *search = [[MKLocalSearch alloc] initWithRequest:req];
         [search startWithCompletionHandler:^(MKLocalSearchResponse *response, NSError *searchErr) {
             dispatch_async(dispatch_get_main_queue(), ^{
-                if (searchErr || response.mapItems.count == 0) {
-                    [s showToast:ml("No results found", "未找到相关地点")];
+                __strong typeof(weakSelf) s2 = weakSelf;
+                if (!s2) return;
+                if (!searchErr && response.mapItems.count > 0) {
+                    NSMutableArray<WLOCSearchResult *> *items = [NSMutableArray arrayWithCapacity:response.mapItems.count];
+                    for (MKMapItem *mi in response.mapItems) {
+                        WLOCSearchResult *r = [WLOCSearchResult new];
+                        r.name = mi.name ?: ml("Target", "目标位置");
+                        r.address = mi.placemark.title ?: @"";
+                        r.latitude = mi.placemark.coordinate.latitude;
+                        r.longitude = mi.placemark.coordinate.longitude;
+                        r.isPureWGS84 = NO;
+                        [items addObject:r];
+                    }
+                    [s2 presentSearchResults:items];
                     return;
                 }
-                if (response.mapItems.count == 1) {
-                    [s applyMapItem:response.mapItems.firstObject];
-                    return;
+                if (wloc_contains_cjk(text)) {
+                    [s2 fallbackGeocodeChineseQuery:text];
+                } else {
+                    [s2 fallbackNominatimSearchQuery:text];
                 }
-                s.searchResults = [response.mapItems subarrayWithRange:NSMakeRange(0, MIN(response.mapItems.count, 8))];
-                [s.searchDropdownTable reloadData];
-                s.searchDropdownContainer.hidden = NO;
             });
         }];
     }];
 }
 
-- (void)applyMapItem:(MKMapItem *)item {
+- (void)fallbackGeocodeChineseQuery:(NSString *)query {
+    [self.geocoder cancelGeocode];
+    NSLocale *zhLocale = [NSLocale localeWithLocaleIdentifier:@"zh_CN"];
+    __weak typeof(self) weakSelf = self;
+    [self.geocoder geocodeAddressString:query
+                               inRegion:nil
+                        preferredLocale:zhLocale
+                      completionHandler:^(NSArray<CLPlacemark *> *placemarks, NSError *error) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            if (!error && placemarks.count > 0) {
+                NSMutableArray<WLOCSearchResult *> *items = [NSMutableArray arrayWithCapacity:placemarks.count];
+                for (CLPlacemark *pm in placemarks) {
+                    if (!pm.location) continue;
+                    NSMutableArray<NSString *> *parts = [NSMutableArray array];
+                    if (pm.administrativeArea) [parts addObject:pm.administrativeArea];
+                    if (pm.locality && ![pm.locality isEqualToString:pm.administrativeArea]) [parts addObject:pm.locality];
+                    if (pm.subLocality) [parts addObject:pm.subLocality];
+                    if (pm.thoroughfare) [parts addObject:pm.thoroughfare];
+                    NSString *addr = [parts componentsJoinedByString:@" "];
+                    WLOCSearchResult *r = [WLOCSearchResult new];
+                    r.name = pm.name ?: (pm.locality ?: query);
+                    r.address = addr.length > 0 ? addr : query;
+                    r.latitude = pm.location.coordinate.latitude;
+                    r.longitude = pm.location.coordinate.longitude;
+                    r.isPureWGS84 = NO;
+                    [items addObject:r];
+                }
+                if (items.count > 0) {
+                    [s presentSearchResults:items];
+                    return;
+                }
+            }
+            [s fallbackNominatimSearchQuery:query];
+        });
+    }];
+}
+
+- (void)fallbackNominatimSearchQuery:(NSString *)query {
+    NSURLComponents *comps = [NSURLComponents componentsWithString:@"https://nominatim.openstreetmap.org/search"];
+    comps.queryItems = @[
+        [NSURLQueryItem queryItemWithName:@"q" value:query],
+        [NSURLQueryItem queryItemWithName:@"format" value:@"jsonv2"],
+        [NSURLQueryItem queryItemWithName:@"addressdetails" value:@"1"],
+        [NSURLQueryItem queryItemWithName:@"limit" value:@"8"],
+        [NSURLQueryItem queryItemWithName:@"accept-language" value:@"zh-CN,zh,en"]
+    ];
+    NSURL *url = comps.URL;
+    if (!url) {
+        [self showToast:ml("No results found", "未找到相关地点")];
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                   timeoutInterval:6.0];
+    [req setValue:@"wloc/1.5.3 (iOS)" forHTTPHeaderField:@"User-Agent"];
+
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req
+        completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSMutableArray<WLOCSearchResult *> *items = [NSMutableArray array];
+        NSHTTPURLResponse *httpResp = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
+        if (!error && httpResp && httpResp.statusCode >= 200 && httpResp.statusCode < 300 && data.length > 0) {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:NSArray.class]) {
+                for (id entry in (NSArray *)obj) {
+                    if (![entry isKindOfClass:NSDictionary.class]) continue;
+                    NSDictionary *dict = (NSDictionary *)entry;
+                    NSString *latStr = [dict[@"lat"] isKindOfClass:NSString.class] ? dict[@"lat"] : nil;
+                    NSString *lonStr = [dict[@"lon"] isKindOfClass:NSString.class] ? dict[@"lon"] : nil;
+                    if (!latStr || !lonStr) continue;
+                    double lat = latStr.doubleValue;
+                    double lon = lonStr.doubleValue;
+                    if (!wloc_in_range(lat, lon)) continue;
+                    NSString *displayName = [dict[@"display_name"] isKindOfClass:NSString.class] ? dict[@"display_name"] : @"";
+                    NSString *rawName = [dict[@"name"] isKindOfClass:NSString.class] ? dict[@"name"] : @"";
+                    if (rawName.length == 0 && displayName.length > 0) {
+                        rawName = [[displayName componentsSeparatedByString:@","].firstObject
+                            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: query;
+                    }
+                    WLOCSearchResult *r = [WLOCSearchResult new];
+                    r.name = rawName.length > 0 ? rawName : query;
+                    r.address = displayName;
+                    r.latitude = lat;
+                    r.longitude = lon;
+                    r.isPureWGS84 = YES;
+                    [items addObject:r];
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s presentSearchResults:items];
+        });
+    }];
+    [task resume];
+}
+
+- (void)presentSearchResults:(NSArray<WLOCSearchResult *> *)results {
+    if (results.count == 0) {
+        [self showToast:ml("No results found", "未找到相关地点")];
+        return;
+    }
+    if (results.count == 1) {
+        [self applySearchResult:results.firstObject];
+        return;
+    }
+    NSUInteger count = MIN(results.count, (NSUInteger)8);
+    self.searchResults = [results subarrayWithRange:NSMakeRange(0, count)];
+    [self.searchDropdownTable reloadData];
+    self.searchDropdownContainer.hidden = NO;
+}
+
+- (void)applySearchResult:(WLOCSearchResult *)res {
     self.searchDropdownContainer.hidden = YES;
-    CLLocationCoordinate2D c = item.placemark.coordinate;
-    CLLocationCoordinate2D wgs = c;
-    if (WLOCStorage.shared.autoConvertChinaMapTap) {
+    CLLocationCoordinate2D wgs = CLLocationCoordinate2DMake(res.latitude, res.longitude);
+    if (!res.isPureWGS84 && WLOCStorage.shared.autoConvertChinaMapTap) {
         double wLat = 0.0, wLon = 0.0;
-        wloc_to_wgs84(c.latitude, c.longitude, WLOC_SRC_APPLE, &wLat, &wLon);
+        wloc_to_wgs84(res.latitude, res.longitude, WLOC_SRC_APPLE, &wLat, &wLon);
         wgs = CLLocationCoordinate2DMake(wLat, wLon);
     }
-    NSString *addr = item.placemark.title ?: @"";
+    NSString *addr = res.address ?: @"";
     [self placePinAtDisplay:[self displayCoordinateForWGS:wgs]
                         wgs:wgs
-                       name:(item.name ?: ml("Target", "目标位置"))
+                       name:(res.name.length > 0 ? res.name : ml("Target", "目标位置"))
                     address:addr
                    recenter:YES
                  reverseGeo:(addr.length == 0)];
@@ -1851,10 +1996,12 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
             cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:sid];
             cell.backgroundColor = UIColor.clearColor;
         }
-        MKMapItem *item = self.searchResults[(NSUInteger)indexPath.row];
+        WLOCSearchResult *item = self.searchResults[(NSUInteger)indexPath.row];
         cell.textLabel.text = item.name ?: @"";
         cell.textLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
-        cell.detailTextLabel.text = item.placemark.title ?: @"";
+        cell.detailTextLabel.text = item.isPureWGS84
+            ? [NSString stringWithFormat:@"[OSM] %@", item.address ?: @""]
+            : (item.address ?: @"");
         cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
         cell.detailTextLabel.font = [UIFont systemFontOfSize:12];
         return cell;
@@ -1911,7 +2058,7 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (tableView == self.searchDropdownTable) {
-        [self applyMapItem:self.searchResults[(NSUInteger)indexPath.row]];
+        [self applySearchResult:self.searchResults[(NSUInteger)indexPath.row]];
         return;
     }
     if (self.favoriteItems.count == 0) return;

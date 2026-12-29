@@ -31,7 +31,7 @@ jobs:
         run: cd worker && npm ci && node --test test/*.test.mjs
 
   build-ios:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 20
     outputs:
       artifact: ${{ steps.version.outputs.artifact }}
@@ -66,10 +66,16 @@ jobs:
               environment.write(f'WLOC_LDID={os.environ["RUNNER_TEMP"]}/ldid\n')
           PY
 
-      - name: Download ldid (macOS arm64)
+      - name: Download ldid (macOS)
         run: |
+          arch="$(uname -m)"
+          case "$arch" in
+            arm64) ldid_asset="ldid_macosx_arm64" ;;
+            x86_64) ldid_asset="ldid_macosx_x86_64" ;;
+            *) echo "Unsupported macOS arch: $arch" >&2; exit 1 ;;
+          esac
           curl --fail --location --retry 3 \
-            https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64 \
+            "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/${ldid_asset}" \
             --output "$WLOC_LDID"
           chmod +x "$WLOC_LDID"
 

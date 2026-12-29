@@ -81,13 +81,6 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
     WLOCBridgeStateActive
 };
 
-typedef NS_ENUM(NSInteger, WLOCTrustdState) {
-    WLOCTrustdStateChecking = 0,
-    WLOCTrustdStateUnlocked,
-    WLOCTrustdStateLocked,
-    WLOCTrustdStateError
-};
-
 @interface WLOCMapViewController () <MKMapViewDelegate, CLLocationManagerDelegate, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate>
 
 @property(nonatomic, strong) MKMapView *mapView;
@@ -133,7 +126,8 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
 @property(nonatomic, strong) NSArray<WLOCFavorite *> *favoriteItems;
 
 /* Setup pane (2 bars: ① trustd rule + reboot, ② Shadowrocket PiP) */
-@property(nonatomic) WLOCTrustdState trustdState;
+@property(nonatomic) WLOCRuleStatus trustdStatus;
+@property(nonatomic, strong, nullable) WLOCRuleDiagnosis *ruleDiagnosis;
 @property(nonatomic, strong) UIView *trustdDot;
 @property(nonatomic, strong) UILabel *trustdStatusLabel;
 @property(nonatomic, strong) UIButton *trustdActionButton;
@@ -188,6 +182,10 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
                                            selector:@selector(handleAppDidBecomeActive)
                                                name:UIApplicationDidBecomeActiveNotification
                                              object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleRuleDiagnosisNotification:)
+                                               name:WLOCRuleDiagnosisDidChangeNotification
+                                             object:nil];
 
     [self buildMap];
     [self buildTopOverlays];
@@ -204,13 +202,13 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
     [self updateParamsPill];
     [self updateLocatePane];
     [self setBridgeState:WLOCBridgeStateChecking message:nil];
-    [self setTrustdState:WLOCTrustdStateChecking];
+    [self applyTrustdCheckingState];
 
     /* Start centered near Shenzhen (default coordinate in module) */
     CLLocationCoordinate2D defaultWGS = CLLocationCoordinate2DMake(22.544577, 113.941140);
     [self selectCoordinate:defaultWGS name:ml("Target Location", "默认位置") address:ml("Tap anywhere on map to adjust", "点击地图任意位置重新选点")];
 
-    [self checkTrustdRuleStatus];
+    [self checkTrustdRuleStatusPresentingDecision:NO];
     [self refreshActiveLocation];
     if (self.locationManager.authorizationStatus == kCLAuthorizationStatusAuthorizedWhenInUse ||
         self.locationManager.authorizationStatus == kCLAuthorizationStatusAuthorizedAlways) {
@@ -916,45 +914,75 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
     self.favoritesPane.hidden = (idx != 1);
     self.rocketPane.hidden = (idx != 2);
     if (idx == 1) [self updateFavoriteItems];
-    if (idx == 2 && (self.trustdState == WLOCTrustdStateChecking || self.trustdState == WLOCTrustdStateError)) {
-        [self checkTrustdRuleStatus];
+    if (idx == 2 && (self.trustdStatus == WLOCRuleStatusChecking || self.trustdStatus == WLOCRuleStatusError)) {
+        [self checkTrustdRuleStatusPresentingDecision:NO];
     }
 }
 
-- (void)setTrustdState:(WLOCTrustdState)state {
-    _trustdState = state;
+- (void)handleRuleDiagnosisNotification:(NSNotification *)note {
+    WLOCRuleDiagnosis *diag = note.object;
+    if ([diag isKindOfClass:WLOCRuleDiagnosis.class]) {
+        [self applyRuleDiagnosis:diag];
+    }
+}
+
+- (void)applyTrustdCheckingState {
+    self.trustdStatus = WLOCRuleStatusChecking;
+    self.trustdDot.backgroundColor = UIColor.systemGrayColor;
+    self.trustdStatusLabel.text = ml("Checking…", "检测中…");
+    self.trustdStatusLabel.textColor = UIColor.labelColor;
+    if (self.trustdActionButton) {
+        UIButtonConfiguration *cfg = self.trustdActionButton.configuration;
+        cfg.title = ml("Check", "检查");
+        cfg.baseBackgroundColor = UIColor.systemBlueColor;
+        cfg.baseForegroundColor = UIColor.systemBlueColor;
+        self.trustdActionButton.configuration = cfg;
+    }
+    [self updateTopStatusCapsule];
+}
+
+- (void)applyRuleDiagnosis:(WLOCRuleDiagnosis *)diag {
+    self.ruleDiagnosis = diag;
+    self.trustdStatus = diag.status;
     UIColor *dotColor = UIColor.systemGrayColor;
-    NSString *statusText = ml("Checking…", "检测中…");
     UIColor *btnColor = UIColor.systemBlueColor;
+    UIColor *textColor = UIColor.labelColor;
     NSString *btnTitle = ml("Check", "检查");
 
-    switch (state) {
-        case WLOCTrustdStateUnlocked:
+    switch (diag.status) {
+        case WLOCRuleStatusUnlockedReady:
             dotColor = UIColor.systemGreenColor;
-            statusText = ml("Unlocked (absent)", "已解锁 (absent)");
             btnColor = UIColor.systemGreenColor;
-            btnTitle = ml("Reboot", "重启");
-            break;
-        case WLOCTrustdStateLocked:
-            dotColor = UIColor.systemOrangeColor;
-            statusText = ml("1014 locked (present)", "检测到 1014 锁定");
-            btnColor = UIColor.systemOrangeColor;
-            btnTitle = ml("Remove & Reboot", "移除并重启");
-            break;
-        case WLOCTrustdStateError:
-            dotColor = UIColor.systemRedColor;
-            statusText = ml("Error · see logs", "异常（点日志查看）");
-            btnColor = UIColor.systemBlueColor;
             btnTitle = ml("Check", "检查");
             break;
-        case WLOCTrustdStateChecking:
-        default:
+        case WLOCRuleStatusUnlockedNeedReboot:
+        case WLOCRuleStatusRestoredNeedReboot:
+            dotColor = UIColor.systemOrangeColor;
+            textColor = UIColor.systemOrangeColor;
+            btnColor = UIColor.systemOrangeColor;
+            btnTitle = ml("Reboot", "立即重启");
             break;
+        case WLOCRuleStatusLocked:
+            dotColor = UIColor.systemOrangeColor;
+            textColor = UIColor.systemOrangeColor;
+            btnColor = UIColor.systemOrangeColor;
+            btnTitle = ml("Remove", "立即移除");
+            break;
+        case WLOCRuleStatusError:
+            dotColor = UIColor.systemRedColor;
+            textColor = UIColor.systemRedColor;
+            btnColor = UIColor.systemBlueColor;
+            btnTitle = ml("Re-check", "重检");
+            break;
+        case WLOCRuleStatusChecking:
+        default:
+            [self applyTrustdCheckingState];
+            return;
     }
 
     self.trustdDot.backgroundColor = dotColor;
-    self.trustdStatusLabel.text = statusText;
-    self.trustdStatusLabel.textColor = (state == WLOCTrustdStateLocked) ? UIColor.systemOrangeColor : UIColor.labelColor;
+    self.trustdStatusLabel.text = diag.badgeTitle;
+    self.trustdStatusLabel.textColor = textColor;
     if (self.trustdActionButton) {
         UIButtonConfiguration *cfg = self.trustdActionButton.configuration;
         cfg.title = btnTitle;
@@ -972,9 +1000,13 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
     } else if (self.bridgeState == WLOCBridgeStateReady) {
         self.statusDot.backgroundColor = UIColor.systemBlueColor;
         self.statusLabel.text = ml("Ready", "就绪");
-    } else if (self.trustdState == WLOCTrustdStateLocked) {
+    } else if (self.trustdStatus == WLOCRuleStatusLocked) {
         self.statusDot.backgroundColor = UIColor.systemOrangeColor;
         self.statusLabel.text = ml("Rule Locked", "待移除规则");
+    } else if (self.trustdStatus == WLOCRuleStatusUnlockedNeedReboot ||
+               self.trustdStatus == WLOCRuleStatusRestoredNeedReboot) {
+        self.statusDot.backgroundColor = UIColor.systemOrangeColor;
+        self.statusLabel.text = ml("Reboot Needed", "待重启生效");
     } else if (self.bridgeState == WLOCBridgeStateOffline) {
         self.statusDot.backgroundColor = UIColor.systemOrangeColor;
         self.statusLabel.text = ml("Offline", "未连接");
@@ -1240,6 +1272,10 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
             }
             return;
         }
+        [WLOCStorage.shared clearPendingRuleReboot];
+        if (s.trustdStatus == WLOCRuleStatusUnlockedNeedReboot) {
+            [s checkTrustdRuleStatusPresentingDecision:NO];
+        }
         if (hasSaved && active) {
             NSString *msg = [NSString stringWithFormat:ml("Active: %.6f, %.6f", "已生效：%.6f, %.6f"), active.latitude, active.longitude];
             [s setBridgeState:WLOCBridgeStateActive message:msg];
@@ -1423,30 +1459,123 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
 }
 
 - (void)recheckAllStatus {
-    [self checkTrustdRuleStatus];
+    [self checkTrustdRuleStatusPresentingDecision:NO];
     [self refreshActiveLocation];
 }
 
-- (void)checkTrustdRuleStatus {
-    [self setTrustdState:WLOCTrustdStateChecking];
+- (void)checkTrustdRuleStatusPresentingDecision:(BOOL)presentDecision {
+    [self applyTrustdCheckingState];
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL ok = NO;
         NSString *log = wloc_run_root_helper(@"check", &ok);
-        WLOCTrustdState nextState = WLOCTrustdStateError;
-        if (ok) {
-            if ([log containsString:@"Target rule: absent"] || [log containsString:@"目标规则：已移除"]) {
-                nextState = WLOCTrustdStateUnlocked;
-            } else if ([log containsString:@"Target rule: present"] || [log containsString:@"目标规则：存在"]) {
-                nextState = WLOCTrustdStateLocked;
-            }
-        }
+        WLOCRuleDiagnosis *diag = wloc_diagnose_rules_log(@"check", ok, log);
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
             if (!s) return;
-            [s setTrustdState:nextState];
+            [s applyRuleDiagnosis:diag];
+            if (presentDecision) {
+                [s presentRuleDecisionAlert:diag];
+            }
         });
     });
+}
+
+- (void)runApplyRuleWithDecision {
+    self.trustdActionButton.enabled = NO;
+    [self applyTrustdCheckingState];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL ok = NO;
+        NSString *log = wloc_run_root_helper(@"apply", &ok);
+        WLOCRuleDiagnosis *diag = wloc_diagnose_rules_log(@"apply", ok, log);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.trustdActionButton.enabled = YES;
+            [s applyRuleDiagnosis:diag];
+            [s presentRuleDecisionAlert:diag];
+        });
+    });
+}
+
+- (void)presentRuleDecisionAlert:(WLOCRuleDiagnosis *)diag {
+    if (diag.status == WLOCRuleStatusLocked) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:diag.summaryTitle
+                                                                       message:diag.summaryDetail
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:ml("Remove Now", "立即移除")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s runApplyRuleWithDecision];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:ml("Open Full Logs", "查看完整日志")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s openSetupSheet];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:ml("Later", "稍后")
+                                                  style:UIAlertActionStyleCancel
+                                                handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+
+    if (diag.needsReboot) {
+        [self presentPowerPromptWithTitle:diag.summaryTitle message:diag.summaryDetail];
+        return;
+    }
+
+    if (diag.status == WLOCRuleStatusUnlockedReady) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:diag.summaryTitle
+                                                                       message:diag.summaryDetail
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:ml("Got It", "知道了")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:ml("Reboot Anyway", "仍要重启")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) {
+                [s presentPowerPromptWithTitle:ml("Reboot or Shut Down?", "重启或关机？")
+                                       message:ml("TrollStore and your saved rules will remain intact.",
+                                                  "巨魔与已保存的规则在重启后会完整保留。")];
+            }
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:ml("Open Full Logs", "查看完整日志")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s openSetupSheet];
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:diag.summaryTitle
+                                                                   message:diag.summaryDetail
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:ml("Open Full Logs", "查看完整日志")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s openSetupSheet];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:ml("OK", "知道了")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)presentPowerPromptWithTitle:(NSString *)title message:(NSString *)message {
@@ -1478,50 +1607,19 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
 }
 
 - (void)trustdBarAction {
-    if (self.trustdState == WLOCTrustdStateLocked) {
-        UIAlertController *confirm = [UIAlertController alertControllerWithTitle:ml("Remove 1014 rule?", "移除 1014 锁定规则？")
-                                                                         message:ml("Backs up pinningrules.sqlite3 first, removes the gs-loc rule, then prompts to reboot.",
-                                                                                    "先自动备份 pinningrules.sqlite3，移除 gs-loc 锁定规则后立即弹出重启/关机。")
-                                                                  preferredStyle:UIAlertControllerStyleAlert];
-        [confirm addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
-        __weak typeof(self) weakSelf = self;
-        [confirm addAction:[UIAlertAction actionWithTitle:ml("Remove", "移除") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-            (void)action;
-            __strong typeof(weakSelf) s = weakSelf;
-            if (!s) return;
-            s.trustdActionButton.enabled = NO;
-            [s setTrustdState:WLOCTrustdStateChecking];
-            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-                BOOL ok = NO;
-                NSString *log = wloc_run_root_helper(@"apply", &ok);
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    s.trustdActionButton.enabled = YES;
-                    if (ok && ([log containsString:@"Applied."] || [log containsString:@"修改完成"] ||
-                               [log containsString:@"already absent"] || [log containsString:@"已经移除"])) {
-                        [s setTrustdState:WLOCTrustdStateUnlocked];
-                        [s presentPowerPromptWithTitle:ml("Reboot Required", "需要重启生效")
-                                               message:ml("Rule removed. Reboot now so trustd reloads the database.",
-                                                          "规则已移除，请立即重启以让 trustd 重新加载。")];
-                    } else {
-                        [s setTrustdState:WLOCTrustdStateError];
-                        [s showAlert:ml("Apply Failed", "移除失败")
-                             message:ml("Open Full Logs & Settings to inspect the helper log.", "请点「完整日志与高级设置」查看详细报错。")];
-                    }
-                });
-            });
-        }]];
-        [self presentViewController:confirm animated:YES completion:nil];
+    if (self.trustdStatus == WLOCRuleStatusLocked && self.ruleDiagnosis) {
+        [self presentRuleDecisionAlert:self.ruleDiagnosis];
         return;
     }
 
-    if (self.trustdState == WLOCTrustdStateUnlocked) {
-        [self presentPowerPromptWithTitle:ml("Reboot or Shut Down?", "重启或关机？")
-                                  message:ml("TrollStore and your saved rules will remain intact.",
-                                             "巨魔与已保存的规则在重启后会完整保留。")];
+    if ((self.trustdStatus == WLOCRuleStatusUnlockedNeedReboot ||
+         self.trustdStatus == WLOCRuleStatusRestoredNeedReboot) && self.ruleDiagnosis) {
+        [self presentPowerPromptWithTitle:self.ruleDiagnosis.summaryTitle
+                                  message:self.ruleDiagnosis.summaryDetail];
         return;
     }
 
-    [self checkTrustdRuleStatus];
+    [self checkTrustdRuleStatusPresentingDecision:YES];
 }
 
 - (void)rocketPrimaryAction {

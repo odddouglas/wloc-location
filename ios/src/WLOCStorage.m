@@ -1,5 +1,7 @@
 #import "WLOCStorage.h"
 #include <math.h>
+#include <sys/sysctl.h>
+#include <time.h>
 
 static NSString *const kFavoritesKey = @"wloc_favorites_v1";
 static NSString *const kAutoConvertKey = @"wloc_auto_convert_china_map_tap";
@@ -7,6 +9,19 @@ static NSString *const kLastAccuracyKey = @"wloc_last_accuracy";
 static NSString *const kLastRadiusKey = @"wloc_last_random_radius";
 static NSString *const kMapLayerKey = @"wloc_map_layer_index";
 static NSString *const kAutoShowPiPKey = @"wloc_auto_show_pip_on_apply";
+static NSString *const kRuleModActionKey = @"wloc_rule_mod_action";
+static NSString *const kRuleModBootSecKey = @"wloc_rule_mod_boot_sec";
+static NSString *const kRuleModWallSecKey = @"wloc_rule_mod_wall_sec";
+
+static int64_t wloc_device_boot_time_sec(void) {
+    struct timeval boottime;
+    size_t size = sizeof(boottime);
+    int mib[2] = { CTL_KERN, KERN_BOOTTIME };
+    if (sysctl(mib, 2, &boottime, &size, NULL, 0) != 0) {
+        return 0;
+    }
+    return (int64_t)boottime.tv_sec;
+}
 
 @implementation WLOCFavorite
 
@@ -182,6 +197,38 @@ static NSString *const kAutoShowPiPKey = @"wloc_auto_show_pip_on_apply";
 
 - (void)clearFavorites {
     [NSUserDefaults.standardUserDefaults removeObjectForKey:kFavoritesKey];
+}
+
+- (void)markRuleModifiedWithAction:(NSString *)action {
+    if (!action.length) return;
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setObject:action forKey:kRuleModActionKey];
+    [defaults setObject:@(wloc_device_boot_time_sec()) forKey:kRuleModBootSecKey];
+    [defaults setObject:@((int64_t)time(NULL)) forKey:kRuleModWallSecKey];
+}
+
+- (nullable NSString *)pendingRuleRebootAction {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *action = [defaults stringForKey:kRuleModActionKey];
+    if (!action.length) return nil;
+    NSNumber *savedBootObj = [defaults objectForKey:kRuleModBootSecKey];
+    NSNumber *savedWallObj = [defaults objectForKey:kRuleModWallSecKey];
+    int64_t savedBoot = [savedBootObj isKindOfClass:NSNumber.class] ? savedBootObj.longLongValue : 0;
+    int64_t savedWall = [savedWallObj isKindOfClass:NSNumber.class] ? savedWallObj.longLongValue : 0;
+    int64_t currentBoot = wloc_device_boot_time_sec();
+    if (currentBoot > 0 && savedBoot > 0 &&
+        ((currentBoot > savedBoot + 5) || (savedWall > 0 && currentBoot >= savedWall))) {
+        [self clearPendingRuleReboot];
+        return nil;
+    }
+    return action;
+}
+
+- (void)clearPendingRuleReboot {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    [defaults removeObjectForKey:kRuleModActionKey];
+    [defaults removeObjectForKey:kRuleModBootSecKey];
+    [defaults removeObjectForKey:kRuleModWallSecKey];
 }
 
 @end

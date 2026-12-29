@@ -13,6 +13,11 @@ static NSString *sl(const char *en, const char *zh) {
 
 @interface WLOCSetupViewController ()
 @property(nonatomic, strong) NSArray<UIButton *> *ruleButtons;
+@property(nonatomic, strong) UIView *verdictBox;
+@property(nonatomic, strong) UILabel *verdictTitleLabel;
+@property(nonatomic, strong) UILabel *verdictDetailLabel;
+@property(nonatomic, strong) UIButton *verdictActionButton;
+@property(nonatomic, strong, nullable) WLOCRuleDiagnosis *lastDiagnosis;
 @property(nonatomic, strong) UITextView *logView;
 @property(nonatomic, strong) UILabel *bridgeStatusLabel;
 @property(nonatomic, strong) UISwitch *chinaConvertSwitch;
@@ -32,6 +37,7 @@ static NSString *sl(const char *en, const char *zh) {
                                  action:@selector(dismissSheet)];
     }
     [self buildUI];
+    [self runRulesCommand:@"check" presentDecision:NO];
 }
 
 - (void)dismissSheet {
@@ -95,7 +101,6 @@ static NSString *sl(const char *en, const char *zh) {
     UIButton *rebootBtn = [self tintedBtn:sl("Reboot iPhone", "重启手机")
                                     color:UIColor.systemRedColor
                                    action:@selector(promptRebootNow)];
-    self.ruleButtons = @[checkBtn, applyBtn, restoreBtn];
 
     UIStackView *topRuleRow = [[UIStackView alloc] initWithArrangedSubviews:@[checkBtn, rebootBtn]];
     topRuleRow.axis = UILayoutConstraintAxisHorizontal;
@@ -107,16 +112,58 @@ static NSString *sl(const char *en, const char *zh) {
     applyRow.distribution = UIStackViewDistributionFillEqually;
     applyRow.spacing = 8;
 
+    self.verdictBox = [UIView new];
+    self.verdictBox.backgroundColor = [UIColor.systemGrayColor colorWithAlphaComponent:0.12];
+    self.verdictBox.layer.cornerRadius = 12;
+    self.verdictBox.layer.borderWidth = 1.0;
+    self.verdictBox.layer.borderColor = [UIColor.systemGrayColor colorWithAlphaComponent:0.28].CGColor;
+
+    self.verdictTitleLabel = [UILabel new];
+    self.verdictTitleLabel.font = [UIFont systemFontOfSize:14.5 weight:UIFontWeightBold];
+    self.verdictTitleLabel.textColor = UIColor.labelColor;
+    self.verdictTitleLabel.numberOfLines = 0;
+    self.verdictTitleLabel.text = sl("Analyzing rule status…", "正在自动分析规则状态…");
+
+    self.verdictDetailLabel = [UILabel new];
+    self.verdictDetailLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
+    self.verdictDetailLabel.textColor = UIColor.secondaryLabelColor;
+    self.verdictDetailLabel.numberOfLines = 0;
+    self.verdictDetailLabel.text = sl("Wait a moment — wloc will read the log and tell you whether to remove or reboot.",
+                                      "稍等片刻，wloc 会自动分析日志并告诉你是否需要移除或重启。");
+
+    self.verdictActionButton = [self tintedBtn:sl("Checking…", "检测中…")
+                                         color:UIColor.systemGrayColor
+                                        action:@selector(verdictActionTapped)];
+    self.verdictActionButton.enabled = NO;
+
+    UIStackView *verdictStack = [[UIStackView alloc] initWithArrangedSubviews:@[
+        self.verdictTitleLabel,
+        self.verdictDetailLabel,
+        self.verdictActionButton
+    ]];
+    verdictStack.axis = UILayoutConstraintAxisVertical;
+    verdictStack.spacing = 6;
+    verdictStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.verdictBox addSubview:verdictStack];
+    [NSLayoutConstraint activateConstraints:@[
+        [verdictStack.topAnchor constraintEqualToAnchor:self.verdictBox.topAnchor constant:10],
+        [verdictStack.bottomAnchor constraintEqualToAnchor:self.verdictBox.bottomAnchor constant:-10],
+        [verdictStack.leadingAnchor constraintEqualToAnchor:self.verdictBox.leadingAnchor constant:12],
+        [verdictStack.trailingAnchor constraintEqualToAnchor:self.verdictBox.trailingAnchor constant:-12]
+    ]];
+
+    self.ruleButtons = @[checkBtn, applyBtn, restoreBtn, rebootBtn, self.verdictActionButton];
+
     self.logView = [UITextView new];
     self.logView.editable = NO;
     self.logView.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
     self.logView.backgroundColor = UIColor.tertiarySystemGroupedBackgroundColor;
     self.logView.layer.cornerRadius = 10;
-    self.logView.text = sl("Tap Check (read-only) first.", "请先点击「检查规则（只读）」。");
-    [self.logView.heightAnchor constraintEqualToConstant:180].active = YES;
+    self.logView.text = sl("Checking rule status (read-only)…", "正在只读检查规则状态…");
+    [self.logView.heightAnchor constraintEqualToConstant:165].active = YES;
 
     UIView *trustdCard = [self makeCard:sl("1. trustd Pinning Rule (v131 / TrollStore)", "1. trustd 证书锁定规则（v131 / 巨魔）")
-                                  views:@[topRuleRow, applyRow, self.logView]];
+                                  views:@[topRuleRow, applyRow, self.verdictBox, self.logView]];
 
     /* 2. Shadowrocket pairing card (streamlined: 1 hero guided flow + 2 utilities) */
     self.bridgeStatusLabel = [UILabel new];
@@ -238,27 +285,144 @@ static NSString *sl(const char *en, const char *zh) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)runRulesCommand:(NSString *)command {
+- (void)applyVerdictUI:(WLOCRuleDiagnosis *)diag {
+    UIColor *accent = UIColor.systemGrayColor;
+    switch (diag.status) {
+        case WLOCRuleStatusUnlockedReady:
+            accent = UIColor.systemGreenColor;
+            break;
+        case WLOCRuleStatusLocked:
+        case WLOCRuleStatusUnlockedNeedReboot:
+        case WLOCRuleStatusRestoredNeedReboot:
+            accent = UIColor.systemOrangeColor;
+            break;
+        case WLOCRuleStatusError:
+            accent = UIColor.systemRedColor;
+            break;
+        case WLOCRuleStatusChecking:
+        default:
+            accent = UIColor.systemGrayColor;
+            break;
+    }
+    self.verdictBox.backgroundColor = [accent colorWithAlphaComponent:0.12];
+    self.verdictBox.layer.borderColor = [accent colorWithAlphaComponent:0.35].CGColor;
+    self.verdictTitleLabel.text = diag.summaryTitle;
+    self.verdictTitleLabel.textColor = (diag.status == WLOCRuleStatusChecking) ? UIColor.labelColor : accent;
+    self.verdictDetailLabel.text = diag.summaryDetail;
+
+    UIButtonConfiguration *cfg = self.verdictActionButton.configuration;
+    cfg.title = diag.actionTitle;
+    cfg.baseBackgroundColor = accent;
+    cfg.baseForegroundColor = accent;
+    self.verdictActionButton.configuration = cfg;
+    self.verdictActionButton.enabled = (diag.status != WLOCRuleStatusChecking);
+}
+
+- (void)presentDecisionForDiagnosis:(WLOCRuleDiagnosis *)diag {
+    if (diag.status == WLOCRuleStatusLocked) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:diag.summaryTitle
+                                                                       message:diag.summaryDetail
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:sl("Remove Now", "立即移除")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s runRulesCommand:@"apply" presentDecision:YES];
+        }]];
+        [alert addAction:[UIAlertAction actionWithTitle:sl("Just View Log", "仅看日志")
+                                                  style:UIAlertActionStyleCancel
+                                                handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+
+    if (diag.needsReboot) {
+        [self presentPowerPromptWithTitle:diag.summaryTitle message:diag.summaryDetail];
+        return;
+    }
+
+    if (diag.status == WLOCRuleStatusUnlockedReady) {
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:diag.summaryTitle
+                                                                       message:diag.summaryDetail
+                                                                preferredStyle:UIAlertControllerStyleAlert];
+        __weak typeof(self) weakSelf = self;
+        [alert addAction:[UIAlertAction actionWithTitle:sl("Got It", "知道了")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:nil]];
+        [alert addAction:[UIAlertAction actionWithTitle:sl("Reboot Anyway", "仍要重启")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s promptRebootNow];
+        }]];
+        [self presentViewController:alert animated:YES completion:nil];
+        return;
+    }
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:diag.summaryTitle
+                                                                   message:diag.summaryDetail
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:sl("View Log", "查看日志")
+                                              style:UIAlertActionStyleDefault
+                                            handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)verdictActionTapped {
+    WLOCRuleDiagnosis *diag = self.lastDiagnosis;
+    if (!diag) {
+        [self checkRules];
+        return;
+    }
+    if (diag.status == WLOCRuleStatusLocked) {
+        [self applyRules];
+    } else if (diag.needsReboot) {
+        [self presentPowerPromptWithTitle:diag.summaryTitle message:diag.summaryDetail];
+    } else if (diag.status == WLOCRuleStatusUnlockedReady) {
+        [self presentDecisionForDiagnosis:diag];
+    } else {
+        [self checkRules];
+    }
+}
+
+- (void)runRulesCommand:(NSString *)command presentDecision:(BOOL)presentDecision {
     for (UIButton *btn in self.ruleButtons) btn.enabled = NO;
+    self.verdictBox.backgroundColor = [UIColor.systemGrayColor colorWithAlphaComponent:0.12];
+    self.verdictBox.layer.borderColor = [UIColor.systemGrayColor colorWithAlphaComponent:0.28].CGColor;
+    self.verdictTitleLabel.text = sl("Checking rule status…", "正在分析规则状态…");
+    self.verdictTitleLabel.textColor = UIColor.labelColor;
+    self.verdictDetailLabel.text = sl("Reading helper output automatically…", "正在读取辅助进程日志并自动判断…");
+    UIButtonConfiguration *pendingCfg = self.verdictActionButton.configuration;
+    pendingCfg.title = sl("Checking…", "检测中…");
+    pendingCfg.baseBackgroundColor = UIColor.systemGrayColor;
+    pendingCfg.baseForegroundColor = UIColor.systemGrayColor;
+    self.verdictActionButton.configuration = pendingCfg;
     self.logView.text = sl("Processing database…", "正在处理数据库…");
+
     NSString *version = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"1.0.0";
+    __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         BOOL ok = NO;
         NSString *log = wloc_run_root_helper(command, &ok);
+        WLOCRuleDiagnosis *diag = wloc_diagnose_rules_log(command, ok, log);
         dispatch_async(dispatch_get_main_queue(), ^{
-            self.logView.text = [NSString stringWithFormat:sl("App: wloc %@ · %s\n%@\n\n%@",
-                                                              "应用：wloc %@ · %s\n%@\n\n%@"),
-                                 version, wloc_language(),
-                                 ok ? sl("Operation completed", "操作完成") : sl("Operation failed", "操作失败"),
-                                 log];
-            for (UIButton *btn in self.ruleButtons) btn.enabled = YES;
-            BOOL modified = ok && ([command isEqualToString:@"apply"] || [command isEqualToString:@"restore"]) &&
-                ([log containsString:@"Applied."] || [log containsString:@"修改完成"] ||
-                 [log containsString:@"Restored."] || [log containsString:@"恢复完成"]);
-            if (modified) {
-                [self presentPowerPromptWithTitle:sl("Reboot Required", "需要重启生效")
-                                          message:sl("Database rule updated. Reboot or shut down now so trustd reloads pinningrules.sqlite3.",
-                                                     "规则已更新，请立即重启或关机以让 trustd 重新加载数据库。")];
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            s.lastDiagnosis = diag;
+            s.logView.text = [NSString stringWithFormat:sl("App: wloc %@ · %s\n%@\n\n%@",
+                                                           "应用：wloc %@ · %s\n%@\n\n%@"),
+                              version, wloc_language(),
+                              ok ? sl("Operation completed", "操作完成") : sl("Operation failed", "操作失败"),
+                              log];
+            for (UIButton *btn in s.ruleButtons) btn.enabled = YES;
+            [s applyVerdictUI:diag];
+            wloc_post_rule_diagnosis(diag);
+            if (presentDecision || (ok && diag.needsReboot &&
+                ([command isEqualToString:@"apply"] || [command isEqualToString:@"restore"]))) {
+                [s presentDecisionForDiagnosis:diag];
             }
         });
     });
@@ -304,7 +468,7 @@ static NSString *sl(const char *en, const char *zh) {
 }
 
 - (void)checkRules {
-    [self runRulesCommand:@"check"];
+    [self runRulesCommand:@"check" presentDecision:YES];
 }
 
 - (void)confirm:(NSString *)command title:(NSString *)title message:(NSString *)message {
@@ -314,7 +478,7 @@ static NSString *sl(const char *en, const char *zh) {
     [alert addAction:[UIAlertAction actionWithTitle:sl("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:sl("Continue", "继续") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         (void)action;
-        [self runRulesCommand:command];
+        [self runRulesCommand:command presentDecision:YES];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }

@@ -34,6 +34,10 @@ NS_ASSUME_NONNULL_BEGIN
                randomRadius:(NSInteger)randomRadius;
 - (void)deleteFavoriteAtIndex:(NSUInteger)index;
 - (void)clearFavorites;
+
+- (void)markRuleModifiedWithAction:(NSString *)action;
+- (nullable NSString *)pendingRuleRebootAction;
+- (void)clearPendingRuleReboot;
 @end
 
 NS_ASSUME_NONNULL_END

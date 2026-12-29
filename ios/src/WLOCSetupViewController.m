@@ -38,6 +38,7 @@ static NSString *sl(const char *en, const char *zh) {
     }
     [self buildUI];
     [self runRulesCommand:@"check" presentDecision:NO];
+    [self testBridge];
 }
 
 - (void)dismissSheet {
@@ -88,29 +89,18 @@ static NSString *sl(const char *en, const char *zh) {
     scroll.translatesAutoresizingMaskIntoConstraints = NO;
     [self.view addSubview:scroll];
 
-    /* 1. trustd pinning rule card */
-    UIButton *checkBtn = [self tintedBtn:sl("Check (read-only)", "检查规则（只读）")
+    /* 1. trustd pinning rule card (clean: Verdict Box + 2 compact buttons + raw log) */
+    UIButton *checkBtn = [self tintedBtn:sl("Re-check", "重新检查")
                                    color:UIColor.systemBlueColor
                                   action:@selector(checkRules)];
-    UIButton *applyBtn = [self tintedBtn:sl("Apply (Remove)", "移除规则")
-                                   color:UIColor.systemOrangeColor
-                                  action:@selector(applyRules)];
-    UIButton *restoreBtn = [self tintedBtn:sl("Restore Rule", "恢复原始规则")
-                                     color:UIColor.systemGrayColor
-                                    action:@selector(restoreRules)];
-    UIButton *rebootBtn = [self tintedBtn:sl("Reboot iPhone", "重启手机")
-                                    color:UIColor.systemRedColor
-                                   action:@selector(promptRebootNow)];
+    UIButton *moreBtn = [self tintedBtn:sl("More…", "更多操作…")
+                                  color:UIColor.systemGrayColor
+                                 action:@selector(showMoreRuleActions)];
 
-    UIStackView *topRuleRow = [[UIStackView alloc] initWithArrangedSubviews:@[checkBtn, rebootBtn]];
-    topRuleRow.axis = UILayoutConstraintAxisHorizontal;
-    topRuleRow.distribution = UIStackViewDistributionFillEqually;
-    topRuleRow.spacing = 8;
-
-    UIStackView *applyRow = [[UIStackView alloc] initWithArrangedSubviews:@[applyBtn, restoreBtn]];
-    applyRow.axis = UILayoutConstraintAxisHorizontal;
-    applyRow.distribution = UIStackViewDistributionFillEqually;
-    applyRow.spacing = 8;
+    UIStackView *secondaryRuleRow = [[UIStackView alloc] initWithArrangedSubviews:@[checkBtn, moreBtn]];
+    secondaryRuleRow.axis = UILayoutConstraintAxisHorizontal;
+    secondaryRuleRow.distribution = UIStackViewDistributionFillEqually;
+    secondaryRuleRow.spacing = 8;
 
     self.verdictBox = [UIView new];
     self.verdictBox.backgroundColor = [UIColor.systemGrayColor colorWithAlphaComponent:0.12];
@@ -152,7 +142,7 @@ static NSString *sl(const char *en, const char *zh) {
         [verdictStack.trailingAnchor constraintEqualToAnchor:self.verdictBox.trailingAnchor constant:-12]
     ]];
 
-    self.ruleButtons = @[checkBtn, applyBtn, restoreBtn, rebootBtn, self.verdictActionButton];
+    self.ruleButtons = @[checkBtn, moreBtn, self.verdictActionButton];
 
     self.logView = [UITextView new];
     self.logView.editable = NO;
@@ -163,7 +153,7 @@ static NSString *sl(const char *en, const char *zh) {
     [self.logView.heightAnchor constraintEqualToConstant:165].active = YES;
 
     UIView *trustdCard = [self makeCard:sl("1. trustd Pinning Rule (v131 / TrollStore)", "1. trustd 证书锁定规则（v131 / 巨魔）")
-                                  views:@[topRuleRow, applyRow, self.verdictBox, self.logView]];
+                                  views:@[self.verdictBox, secondaryRuleRow, self.logView]];
 
     /* 2. Shadowrocket pairing card (streamlined: 1 hero guided flow + 2 utilities) */
     self.bridgeStatusLabel = [UILabel new];
@@ -469,6 +459,31 @@ static NSString *sl(const char *en, const char *zh) {
 
 - (void)checkRules {
     [self runRulesCommand:@"check" presentDecision:YES];
+}
+
+- (void)showMoreRuleActions {
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:sl("Rule Actions", "规则更多操作")
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:sl("Reboot / Shut Down", "重启 / 关机")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s promptRebootNow];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:sl("Restore Original Rule", "恢复原始规则")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s restoreRules];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:sl("Cancel", "取消")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)confirm:(NSString *)command title:(NSString *)title message:(NSString *)message {

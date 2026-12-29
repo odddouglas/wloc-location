@@ -25,9 +25,7 @@ typedef NS_ENUM(NSInteger, WLOCRuleStatus) {
 @property(nonatomic) BOOL needsReboot;
 @end
 
-void wloc_show_trustd_entitlements(void);
 NSString *wloc_run_root_helper(NSString *command, BOOL *success);
-int wloc_helper_power_command(const char *command);
 BOOL wloc_trigger_device_power(BOOL shutdownInsteadOfReboot);
 WLOCRuleDiagnosis *wloc_diagnose_rules_log(NSString *command, BOOL ok, NSString *log);
 void wloc_post_rule_diagnosis(WLOCRuleDiagnosis *diagnosis);

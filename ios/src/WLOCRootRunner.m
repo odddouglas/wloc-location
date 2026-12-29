@@ -14,10 +14,6 @@ extern int posix_spawnattr_set_persona_np(const posix_spawnattr_t *, uid_t, uint
 extern int posix_spawnattr_set_persona_uid_np(const posix_spawnattr_t *, uid_t);
 extern int posix_spawnattr_set_persona_gid_np(const posix_spawnattr_t *, gid_t);
 
-typedef struct __SecTask *WLOCSecTaskRef;
-extern WLOCSecTaskRef SecTaskCreateFromSelf(CFAllocatorRef);
-extern CFTypeRef SecTaskCopyValueForEntitlement(WLOCSecTaskRef, CFStringRef, CFErrorRef *);
-
 static NSString *wloc_loc(const char *en, const char *zh) {
     return [NSString stringWithUTF8String:wloc_text(en, zh)];
 }
@@ -169,46 +165,6 @@ void wloc_post_rule_diagnosis(WLOCRuleDiagnosis *diagnosis) {
     }
 }
 
-void wloc_show_trustd_entitlements(void) {
-    WLOCSecTaskRef task = SecTaskCreateFromSelf(kCFAllocatorDefault);
-    CFTypeRef paths = task ? SecTaskCopyValueForEntitlement(
-        task, CFSTR("com.apple.security.exception.files.absolute-path.read-write"), NULL) : NULL;
-    int valid = paths && CFGetTypeID(paths) == CFArrayGetTypeID() &&
-        CFArrayContainsValue((CFArrayRef)paths, CFRangeMake(0, CFArrayGetCount((CFArrayRef)paths)),
-                             CFSTR("/private/var/protected/trustd/"));
-    fprintf(stderr, wloc_text("Installed trustd path entitlement: %s\n", "已安装的 trustd 路径权限：%s\n"),
-            valid ? wloc_text("present", "存在") : wloc_text("not reported", "未检测到"));
-    if (paths) CFRelease(paths);
-    CFTypeRef storage = task ? SecTaskCopyValueForEntitlement(
-        task, CFSTR("com.apple.private.security.storage.trustd"), NULL) : NULL;
-    fprintf(stderr, wloc_text("Installed trustd storage entitlement: %s\n", "已安装的 trustd 存储权限：%s\n"),
-            storage && CFEqual(storage, kCFBooleanTrue)
-                ? wloc_text("present", "存在") : wloc_text("not reported", "未检测到"));
-    if (storage) CFRelease(storage);
-    if (task) CFRelease(task);
-}
-
-int wloc_helper_power_command(const char *command) {
-    if (!command) return 64;
-    int is_shutdown = (strcmp(command, "shutdown") == 0);
-    int is_reboot = (strcmp(command, "reboot") == 0);
-    if (!is_shutdown && !is_reboot) return 64;
-    if (geteuid() != 0) {
-        fprintf(stderr, "%s\n", wloc_text("Power action requires root.", "电源操作需要 root 权限。"));
-        return 1;
-    }
-    sync();
-    typedef int (*wloc_reboot3_fn)(uint64_t how);
-    wloc_reboot3_fn fn = (wloc_reboot3_fn)dlsym(RTLD_DEFAULT, "reboot3");
-    if (fn) {
-        uint64_t how = is_shutdown ? 0x400ULL : 0ULL;
-        int rc = fn(how);
-        if (rc == 0) return 0;
-        fprintf(stderr, "reboot3 failed: %d (errno %d)\n", rc, errno);
-    }
-    return 1;
-}
-
 BOOL wloc_trigger_device_power(BOOL shutdownInsteadOfReboot) {
     /* Primary: FrontBoardServices FBSSystemService (requires com.apple.frontboard.shutdown) */
     dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_NOW);
@@ -252,7 +208,7 @@ NSString *wloc_run_root_helper(NSString *command, BOOL *success) {
     if (!error) error = posix_spawn_file_actions_addclose(&actions, output[0]);
     if (!error) error = posix_spawn_file_actions_addclose(&actions, output[1]);
 
-    NSString *path = NSBundle.mainBundle.executablePath;
+    NSString *path = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"wloc-helper"];
     NSString *helperCommand = [NSString stringWithFormat:@"%@:%s", command, wloc_language()];
     char *arguments[] = {(char *)path.fileSystemRepresentation, (char *)helperCommand.UTF8String, NULL};
     char *environment[] = {NULL};

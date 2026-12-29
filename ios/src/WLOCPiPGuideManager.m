@@ -87,10 +87,12 @@ static void wloc_open_location_settings(void) {
 @property(nonatomic, strong, nullable) NSTimer *startTimeoutTimer;
 @property(nonatomic) BOOL observingPossible;
 @property(nonatomic) BOOL wantsAutoStart;
+@property(nonatomic) BOOL startRequested;
 @property(nonatomic) BOOL pipActive;
 @property(nonatomic) BOOL pendingOpenTarget;
 @property(nonatomic) BOOL openedTargetOnce;
 @property(nonatomic) BOOL openShadowrocketMode;
+@property(nonatomic, copy, nullable) NSString *lastAudioError;
 @property(nonatomic) NSInteger startRetriesLeft;
 @property(nonatomic) NSInteger elapsedSeconds;
 @property(nonatomic) NSInteger setupStepIndex;
@@ -155,11 +157,15 @@ static void wloc_open_location_settings(void) {
 
 - (void)activateAudioSession {
     AVAudioSession *session = AVAudioSession.sharedInstance;
+    NSError *catErr = nil;
+    NSError *actErr = nil;
     [session setCategory:AVAudioSessionCategoryPlayback
                     mode:AVAudioSessionModeDefault
                  options:AVAudioSessionCategoryOptionMixWithOthers
-                   error:nil];
-    [session setActive:YES error:nil];
+                   error:&catErr];
+    [session setActive:YES error:&actErr];
+    NSError *err = catErr ?: actErr;
+    self.lastAudioError = err ? err.localizedDescription : nil;
 }
 
 - (void)deactivateAudioSession {
@@ -173,7 +179,7 @@ static void wloc_open_location_settings(void) {
     if (!window) return NO;
 
     if (!self.sourceView) {
-        WLOCSampleBufferView *sv = [[WLOCSampleBufferView alloc] initWithFrame:CGRectMake(16, 120, 280, 140)];
+        WLOCSampleBufferView *sv = [[WLOCSampleBufferView alloc] initWithFrame:CGRectMake(16, 120, 320, 160)];
         sv.backgroundColor = UIColor.clearColor;
         sv.userInteractionEnabled = NO;
         sv.alpha = 0.02; /* Must stay non-zero & attached in active key window for iOS 16 PiP eligibility */
@@ -184,6 +190,8 @@ static void wloc_open_location_settings(void) {
         [self.sourceView removeFromSuperview];
         [window addSubview:self.sourceView];
     }
+
+    [self enqueueCurrentFrame];
 
     if (!self.pipController) {
         AVPictureInPictureControllerContentSource *source =
@@ -201,6 +209,7 @@ static void wloc_open_location_settings(void) {
                         options:NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew
                         context:kWLOCPiPPossibleContext];
         self.observingPossible = YES;
+        [controller invalidatePlaybackState];
     }
 
     return YES;
@@ -209,6 +218,7 @@ static void wloc_open_location_settings(void) {
 - (void)cleanupControllerResourcesStoppingPiP:(BOOL)stopActive {
     [self invalidateTimers];
     self.wantsAutoStart = NO;
+    self.startRequested = NO;
 
     AVPictureInPictureController *controller = self.pipController;
     if (controller) {
@@ -270,12 +280,11 @@ static void wloc_open_location_settings(void) {
 }
 
 - (void)tryStartPiPIfDesired {
-    if (!self.wantsAutoStart || !self.pipController) return;
+    if (!self.wantsAutoStart || self.startRequested || !self.pipController) return;
     if (!self.pipController.isPictureInPictureActive &&
         self.pipController.isPictureInPicturePossible) {
-        [self.startTimeoutTimer invalidate];
-        self.startTimeoutTimer = nil;
         self.wantsAutoStart = NO;
+        self.startRequested = YES;
         [self.pipController startPictureInPicture];
     }
 }
@@ -401,7 +410,9 @@ static void wloc_open_location_settings(void) {
     }
 
     self.wantsAutoStart = YES;
+    self.startRequested = NO;
     [self enqueueCurrentFrame];
+    [self.pipController invalidatePlaybackState];
     [self startHeartbeat];
 
     __weak typeof(self) weakSelf = self;
@@ -423,18 +434,21 @@ static void wloc_open_location_settings(void) {
             return;
         }
         [s enqueueCurrentFrame];
-        if (s.pipController.isPictureInPicturePossible) {
-            [timer invalidate];
-            s.startTimeoutTimer = nil;
+        if (!s.startRequested && s.pipController.isPictureInPicturePossible) {
             [s tryStartPiPIfDesired];
-            return;
         }
         s.startRetriesLeft -= 1;
         if (s.startRetriesLeft <= 0) {
             [timer invalidate];
             s.startTimeoutTimer = nil;
-            [s handleStartFailureWithMessage:pl("PiP could not start — check Settings → General → Picture in Picture",
-                                                "小窗未能弹出，请检查「设置 → 通用 → 画中画」是否已开启")];
+            BOOL possible = s.pipController ? s.pipController.isPictureInPicturePossible : NO;
+            NSInteger layerStatus = s.sourceView ? (NSInteger)s.sourceView.displayLayer.status : -1;
+            NSString *audioNote = s.lastAudioError.length ? [NSString stringWithFormat:@" · audio:%@", s.lastAudioError] : @"";
+            NSString *msg = [NSString stringWithFormat:pl(
+                "PiP timeout (sup:%d pos:%d req:%d lyr:%ld%@) · Check Settings → General → Picture in Picture",
+                "小窗超时（sup:%d pos:%d req:%d lyr:%ld%@）· 请检查 设置 → 通用 → 画中画"),
+                (int)[s isSupported], (int)possible, (int)s.startRequested, (long)layerStatus, audioNote];
+            [s handleStartFailureWithMessage:msg];
         }
     }];
     [NSRunLoop.mainRunLoop addTimer:self.startTimeoutTimer forMode:NSRunLoopCommonModes];
@@ -715,6 +729,7 @@ static void wloc_open_location_settings(void) {
     [self.startTimeoutTimer invalidate];
     self.startTimeoutTimer = nil;
     self.wantsAutoStart = NO;
+    self.startRequested = NO;
     self.pipActive = YES;
     self.pipStartedAt = CFAbsoluteTimeGetCurrent();
     [self startModeTimer];

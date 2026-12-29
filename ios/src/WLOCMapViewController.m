@@ -100,6 +100,7 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
 @property(nonatomic, strong) UIView *statusDot;
 @property(nonatomic, strong) UILabel *statusLabel;
 @property(nonatomic) WLOCBridgeState bridgeState;
+@property(nonatomic, copy, nullable) NSString *lastBridgeShortReason;
 
 /* Bottom floating card */
 @property(nonatomic, strong) UISegmentedControl *modeSegment;
@@ -1037,7 +1038,9 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
             break;
         case WLOCBridgeStateOffline:
             dotColor = UIColor.systemOrangeColor;
-            statusText = ml("Offline · VPN/MITM", "未连接");
+            statusText = self.lastBridgeShortReason.length > 0
+                ? self.lastBridgeShortReason
+                : ml("Offline · VPN/MITM", "未连接");
             break;
         case WLOCBridgeStateChecking:
         default:
@@ -1266,12 +1269,20 @@ typedef NS_ENUM(NSInteger, WLOCBridgeState) {
         BOOL wasAwaitingReturn = s.awaitingRocketSetupReturn;
         s.awaitingRocketSetupReturn = NO;
         if (err) {
-            [s setBridgeState:WLOCBridgeStateOffline message:ml("Bridge offline — tap button below to configure", "未连接小火箭 — 点下方按钮跟随小窗配置")];
+            if ([err containsString:@"TLS"] || [err containsString:@"证书"]) {
+                s.lastBridgeShortReason = ml("TLS rejected · CA/rule", "证书被拒 · 查规则/CA");
+            } else if ([err containsString:@"HTTP"] || [err containsString:@"MITM"] || [err containsString:@"拦截"]) {
+                s.lastBridgeShortReason = ml("Module/MITM off", "未启用模块/MITM");
+            } else {
+                s.lastBridgeShortReason = ml("Shadowrocket VPN off", "未开启小火箭 VPN");
+            }
+            [s setBridgeState:WLOCBridgeStateOffline message:err];
             if (wasAwaitingReturn) {
                 [s showToast:ml("Bridge still offline — check VPN & MITM", "尚未连上小火箭，请确认已开启 VPN 和 MITM")];
             }
             return;
         }
+        s.lastBridgeShortReason = nil;
         [WLOCStorage.shared clearPendingRuleReboot];
         if (s.trustdStatus == WLOCRuleStatusUnlockedNeedReboot) {
             [s checkTrustdRuleStatusPresentingDecision:NO];

@@ -41,31 +41,41 @@ def verify_entitlements(signature, expected):
     xml_offset = slots[5]
     magic, size = struct.unpack_from('>II', signature, xml_offset)
     require(magic == 0xfade7171 and plistlib.loads(signature[xml_offset + 8:xml_offset + size]) == expected,
-            'Signed XML entitlements differ from entitlements.plist')
+            'Signed XML entitlements differ from expected plist')
+
+
+def sign_and_verify(ldid, executable, entitlements_path):
+    with tempfile.TemporaryDirectory(prefix='wloc-sign-') as directory:
+        signed = Path(directory) / executable.name
+        signing_entitlements = signed.with_name(entitlements_path.name)
+        shutil.copyfile(executable, signed)
+        shutil.copyfile(entitlements_path, signing_entitlements)
+        subprocess.run([ldid, f'-S{signing_entitlements}', str(signed)], check=True)
+        binary = signed.read_bytes()
+    verify_entitlements(verify_macho(binary), plistlib.loads(entitlements_path.read_bytes()))
+    return binary
 
 
 def build_package(ldid):
     root = Path(__file__).resolve().parent
     app = root / 'package/Payload/wloc.app'
     executable = app / 'wloc'
+    helper = app / 'wloc-helper'
     entitlements = root / 'entitlements.plist'
+    helper_entitlements = root / 'entitlements-helper.plist'
     info = (app / 'Info.plist').read_bytes()
     manifest = plistlib.loads(info)
     require(manifest['CFBundleExecutable'] == executable.name and manifest['MinimumOSVersion'] == '15.0',
             'Unexpected app bundle metadata')
+    require(helper.is_file(), 'Missing wloc-helper binary')
 
-    with tempfile.TemporaryDirectory(prefix='wloc-sign-') as directory:
-        signed = Path(directory) / executable.name
-        signing_entitlements = signed.with_name(entitlements.name)
-        shutil.copyfile(executable, signed)
-        shutil.copyfile(entitlements, signing_entitlements)
-        subprocess.run([ldid, f'-S{signing_entitlements}', str(signed)], check=True)
-        binary = signed.read_bytes()
-    verify_entitlements(verify_macho(binary), plistlib.loads(entitlements.read_bytes()))
+    app_binary = sign_and_verify(ldid, executable, entitlements)
+    helper_binary = sign_and_verify(ldid, helper, helper_entitlements)
 
     prefix = 'Payload/wloc.app/'
     entries = [
-        ('wloc', binary, 0o100755),
+        ('wloc', app_binary, 0o100755),
+        ('wloc-helper', helper_binary, 0o100755),
         ('Info.plist', info, 0o100644),
         ('AppIcon60x60@2x.png', (app / 'AppIcon60x60@2x.png').read_bytes(), 0o100644),
         ('AppIcon60x60@3x.png', (app / 'AppIcon60x60@3x.png').read_bytes(), 0o100644),
@@ -82,10 +92,14 @@ def build_package(ldid):
             entry.external_attr = mode << 16
             archive.writestr(entry, data, compress_type=zipfile.ZIP_DEFLATED)
     with zipfile.ZipFile(output) as archive:
-        require(archive.testzip() is None and archive.read(prefix + 'wloc') == binary,
-                'Package verification failed')
+        require(archive.testzip() is None and archive.read(prefix + 'wloc') == app_binary,
+                'Package verification failed for wloc')
+        require(archive.read(prefix + 'wloc-helper') == helper_binary,
+                'Package verification failed for wloc-helper')
         require(archive.getinfo(prefix + 'wloc').external_attr >> 16 == 0o100755,
-                'Package executable permissions are missing')
+                'Package executable permissions are missing for wloc')
+        require(archive.getinfo(prefix + 'wloc-helper').external_attr >> 16 == 0o100755,
+                'Package executable permissions are missing for wloc-helper')
     return output.getvalue()
 
 
@@ -109,7 +123,7 @@ def main():
             print(f'{resolved}  SHA-256={digest}')
     except (OSError, ValueError, struct.error, subprocess.CalledProcessError) as error:
         parser.exit(1, f'Packaging failed: {error}\n')
-    print('Verified arm64 iOS 15.0 app, XML/DER entitlements and IPA contents')
+    print('Verified arm64 iOS 15.0 app + root helper, XML/DER entitlements and IPA contents')
 
 
 if __name__ == '__main__':

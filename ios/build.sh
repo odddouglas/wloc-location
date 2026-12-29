@@ -18,14 +18,12 @@ mkdir -p "$bundle" package/obj
 c_flags=(-target arm64-apple-ios15.0 -isysroot "$sdk" -std=gnu11 -Os -Wall -Wextra -Werror -Isrc)
 objc_flags=(-target arm64-apple-ios15.0 -isysroot "$sdk" -Os -Wall -Wextra -Werror -fobjc-arc -fblocks -Isrc)
 
-c_sources=(
+app_c_sources=(
     localization.c
-    helper.c
-    rules.c
     coords.c
 )
 
-objc_sources=(
+app_objc_sources=(
     WLOCRootRunner.m
     WLOCStorage.m
     WLOCBridgeClient.m
@@ -35,24 +33,52 @@ objc_sources=(
     main.m
 )
 
-objects=()
-for src in "${c_sources[@]}"; do
-    obj="package/obj/${src}.o"
+app_objects=()
+for src in "${app_c_sources[@]}"; do
+    obj="package/obj/app_${src}.o"
     "$clang" "${c_flags[@]}" -c "src/$src" -o "$obj"
-    objects+=("$obj")
+    app_objects+=("$obj")
 done
 
-for src in "${objc_sources[@]}"; do
-    obj="package/obj/${src}.o"
+for src in "${app_objc_sources[@]}"; do
+    obj="package/obj/app_${src}.o"
     "$clang" "${objc_flags[@]}" -c "src/$src" -o "$obj"
-    objects+=("$obj")
+    app_objects+=("$obj")
 done
 
 "$linker" -arch arm64 -platform_version ios 15.0 15.6 \
-    -syslibroot "$sdk" -o "$bundle/wloc" "${objects[@]}" \
+    -syslibroot "$sdk" -o "$bundle/wloc" "${app_objects[@]}" \
     -framework UIKit -framework Foundation -framework CoreGraphics -framework MapKit \
     -framework CoreLocation -framework Security -framework CoreFoundation \
     -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreVideo \
+    -lSystem -lobjc
+
+helper_c_sources=(
+    localization.c
+    helper.c
+    rules.c
+)
+
+helper_objc_sources=(
+    helper_main.m
+)
+
+helper_objects=()
+for src in "${helper_c_sources[@]}"; do
+    obj="package/obj/helper_${src}.o"
+    "$clang" "${c_flags[@]}" -c "src/$src" -o "$obj"
+    helper_objects+=("$obj")
+done
+
+for src in "${helper_objc_sources[@]}"; do
+    obj="package/obj/helper_${src}.o"
+    "$clang" "${objc_flags[@]}" -c "src/$src" -o "$obj"
+    helper_objects+=("$obj")
+done
+
+"$linker" -arch arm64 -platform_version ios 15.0 15.6 \
+    -syslibroot "$sdk" -o "$bundle/wloc-helper" "${helper_objects[@]}" \
+    -framework Foundation -framework Security -framework CoreFoundation \
     -lsqlite3 -lSystem -lobjc
 
 cp Info.plist "$bundle/Info.plist"
@@ -64,4 +90,4 @@ for language in en zh-Hans; do
     cp "$language.lproj/InfoPlist.strings" "$bundle/$language.lproj/InfoPlist.strings"
 done
 
-file "$bundle/wloc"
+file "$bundle/wloc" "$bundle/wloc-helper"

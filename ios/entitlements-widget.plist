@@ -4,6 +4,8 @@
 <dict>
     <key>application-identifier</key>
     <string>com.odddouglas.wloc.widget</string>
+    <key>com.apple.private.security.container-required</key>
+    <string>com.odddouglas.wloc.widget</string>
     <key>com.apple.security.application-groups</key>
     <array>
         <string>group.com.odddouglas.wloc</string>

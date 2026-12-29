@@ -209,7 +209,6 @@ private extension View {
     }
 }
 
-@main
 struct WLOCWidget: Widget {
     let kind: String = "com.odddouglas.wloc.widget"
 
@@ -220,5 +219,12 @@ struct WLOCWidget: Widget {
         .configurationDisplayName("wloc Location")
         .description("Shows a map thumbnail and whether GPS is spoofing or real.")
         .supportedFamilies([.systemSmall, .systemMedium])
+    }
+}
+
+@main
+struct WLOCWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        WLOCWidget()
     }
 }

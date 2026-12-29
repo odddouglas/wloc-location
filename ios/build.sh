@@ -117,7 +117,11 @@ fi
 if [[ "$use_macos_toolchain" -eq 1 ]]; then
     mkdir -p "$widget_bundle"
     "$swiftc" -parse-as-library -application-extension -target arm64-apple-ios15.0 -sdk "$sdk" -O \
+        -Xlinker -application_extension \
+        -Xlinker -e -Xlinker _NSExtensionMain \
         -Xlinker -rpath -Xlinker /usr/lib/swift \
+        -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+        -Xlinker -rpath -Xlinker @executable_path/../../Frameworks \
         -framework WidgetKit -framework SwiftUI -framework Foundation -framework UIKit \
         "widget/WLOCWidget.swift" -o "$widget_bundle/wlocWidget"
     cp widget/Info.plist "$widget_bundle/Info.plist"

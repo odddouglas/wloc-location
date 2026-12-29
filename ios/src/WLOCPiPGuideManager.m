@@ -271,7 +271,7 @@ static void wloc_draw_install_anim(CGPoint center, NSUInteger tick, UIColor *acc
     [UIColor.whiteColor setStroke];
     arrow.lineWidth = 4.5;
     arrow.lineCapStyle = kCGLineCapRound;
-    arrow.lineJoinStyle = kCGLineJoinStyleRound;
+    arrow.lineJoinStyle = kCGLineJoinRound;
     [arrow stroke];
 }
 
@@ -296,7 +296,7 @@ static void wloc_draw_success_check(CGPoint center, NSUInteger tick, UIColor *ac
     [UIColor.whiteColor setStroke];
     check.lineWidth = 6.5;
     check.lineCapStyle = kCGLineCapRound;
-    check.lineJoinStyle = kCGLineJoinStyleRound;
+    check.lineJoinStyle = kCGLineJoinRound;
     [check stroke];
 }
 

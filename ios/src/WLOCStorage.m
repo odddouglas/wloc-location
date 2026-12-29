@@ -59,7 +59,7 @@ static NSString *const kAutoShowPiPKey = @"wloc_auto_show_pip_on_apply";
             kLastAccuracyKey: @25,
             kLastRadiusKey: @0,
             kMapLayerKey: @0,
-            kAutoShowPiPKey: @NO
+            kAutoShowPiPKey: @YES
         }];
     }
     return self;

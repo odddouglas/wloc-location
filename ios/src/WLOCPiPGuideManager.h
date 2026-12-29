@@ -10,9 +10,10 @@ typedef NS_ENUM(NSInteger, WLOCPiPGuideMode) {
 
 @interface WLOCPiPGuideManager : NSObject
 
+@property(nonatomic, copy, nullable) void (^onStatusMessage)(NSString *message);
+
 + (instancetype)shared;
 
-- (void)attachToHostView:(UIView *)hostView;
 - (BOOL)isSupported;
 - (BOOL)isActive;
 - (void)startGuideWithMode:(WLOCPiPGuideMode)mode

@@ -11,26 +11,56 @@ static const NSInteger kStep1EndSec = 3;
 static const NSInteger kStep2EndSec = 10; /* 7-second cache flush countdown */
 static const NSInteger kAutoStopSec = 23;
 static const NSInteger kSetupAutoStopSec = 300; /* 5 min */
+static const NSInteger kStartRetryMaxTicks = 10;
+
+static void *kWLOCPiPPossibleContext = &kWLOCPiPPossibleContext;
 
 static NSString *pl(const char *en, const char *zh) {
     return [NSString stringWithUTF8String:wloc_text(en, zh)];
 }
 
-static void wloc_open_location_settings(void) {
-    NSURL *deep = [NSURL URLWithString:@"App-Prefs:root=Privacy&path=LOCATION"];
-    [UIApplication.sharedApplication openURL:deep options:@{} completionHandler:^(BOOL success) {
+static UIWindow * _Nullable wloc_active_key_window(void) {
+    UIWindow *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        UIWindowScene *windowScene = (UIWindowScene *)scene;
+        for (UIWindow *window in windowScene.windows) {
+            if (window.isKeyWindow) {
+                return window;
+            }
+            if (!fallback) {
+                fallback = window;
+            }
+        }
+    }
+    if (fallback) return fallback;
+    id<UIApplicationDelegate> delegate = UIApplication.sharedApplication.delegate;
+    if (delegate && [delegate respondsToSelector:@selector(window)]) {
+        return delegate.window;
+    }
+    return nil;
+}
+
+static void wloc_open_url_chain(NSArray<NSString *> *urlStrings, NSUInteger index) {
+    if (index >= urlStrings.count) return;
+    NSURL *url = [NSURL URLWithString:urlStrings[index]];
+    if (!url) {
+        wloc_open_url_chain(urlStrings, index + 1);
+        return;
+    }
+    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
         if (!success) {
-            NSURL *fallback = [NSURL URLWithString:UIApplicationOpenSettingsURLString];
-            [UIApplication.sharedApplication openURL:fallback options:@{} completionHandler:nil];
+            wloc_open_url_chain(urlStrings, index + 1);
         }
     }];
 }
 
-static void wloc_open_shadowrocket_app(void) {
-    NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
-    if ([UIApplication.sharedApplication canOpenURL:url]) {
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
-    }
+static void wloc_open_location_settings(void) {
+    wloc_open_url_chain(@[
+        @"App-Prefs:root=Privacy&path=LOCATION",
+        @"prefs:root=Privacy&path=LOCATION",
+        UIApplicationOpenSettingsURLString
+    ], 0);
 }
 
 @interface WLOCSampleBufferView : UIView
@@ -53,7 +83,10 @@ static void wloc_open_shadowrocket_app(void) {
 @property(nonatomic, strong, nullable) WLOCSampleBufferView *sourceView;
 @property(nonatomic, strong, nullable) AVPictureInPictureController *pipController;
 @property(nonatomic, strong, nullable) NSTimer *countdownTimer;
-@property(nonatomic, strong, nullable) NSTimer *startRetryTimer;
+@property(nonatomic, strong, nullable) NSTimer *heartbeatTimer;
+@property(nonatomic, strong, nullable) NSTimer *startTimeoutTimer;
+@property(nonatomic) BOOL observingPossible;
+@property(nonatomic) BOOL wantsAutoStart;
 @property(nonatomic) BOOL pipActive;
 @property(nonatomic) BOOL pendingOpenTarget;
 @property(nonatomic) BOOL openedTargetOnce;
@@ -61,6 +94,7 @@ static void wloc_open_shadowrocket_app(void) {
 @property(nonatomic) NSInteger startRetriesLeft;
 @property(nonatomic) NSInteger elapsedSeconds;
 @property(nonatomic) NSInteger setupStepIndex;
+@property(nonatomic) int64_t frameCounter;
 @property(nonatomic) CFAbsoluteTime pipStartedAt;
 @property(nonatomic) WLOCPiPGuideMode currentMode;
 @property(nonatomic, copy) NSString *currentTargetName;
@@ -86,7 +120,7 @@ static void wloc_open_shadowrocket_app(void) {
 }
 
 - (void)dealloc {
-    [self invalidateTimers];
+    [self cleanupControllerResourcesStoppingPiP:YES];
 }
 
 - (BOOL)isSupported {
@@ -97,43 +131,33 @@ static void wloc_open_shadowrocket_app(void) {
     return self.pipActive;
 }
 
+- (void)notifyStatus:(NSString *)message {
+    if (!message.length) return;
+    void (^callback)(NSString *) = self.onStatusMessage;
+    if (!callback) return;
+    if (NSThread.isMainThread) {
+        callback(message);
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            callback(message);
+        });
+    }
+}
+
 - (void)invalidateTimers {
     [self.countdownTimer invalidate];
     self.countdownTimer = nil;
-    [self.startRetryTimer invalidate];
-    self.startRetryTimer = nil;
-}
-
-- (void)attachToHostView:(UIView *)hostView {
-    if (![self isSupported] || !hostView) return;
-    if (self.sourceView && self.sourceView.superview == hostView) return;
-
-    [self.sourceView removeFromSuperview];
-    WLOCSampleBufferView *sv = [[WLOCSampleBufferView alloc] initWithFrame:CGRectMake(0, 0, 2, 2)];
-    sv.alpha = 0.01;
-    sv.userInteractionEnabled = NO;
-    sv.displayLayer.videoGravity = AVLayerVideoGravityResizeAspect;
-    [hostView addSubview:sv];
-    self.sourceView = sv;
-
-    [self enqueueCurrentFrame];
-
-    AVPictureInPictureControllerContentSource *source =
-        [[AVPictureInPictureControllerContentSource alloc]
-            initWithSampleBufferDisplayLayer:sv.displayLayer
-                            playbackDelegate:self];
-    AVPictureInPictureController *controller =
-        [[AVPictureInPictureController alloc] initWithContentSource:source];
-    controller.delegate = self;
-    controller.requiresLinearPlayback = YES;
-    controller.canStartPictureInPictureAutomaticallyFromInline = YES;
-    self.pipController = controller;
+    [self.heartbeatTimer invalidate];
+    self.heartbeatTimer = nil;
+    [self.startTimeoutTimer invalidate];
+    self.startTimeoutTimer = nil;
 }
 
 - (void)activateAudioSession {
     AVAudioSession *session = AVAudioSession.sharedInstance;
     [session setCategory:AVAudioSessionCategoryPlayback
-             withOptions:AVAudioSessionCategoryOptionMixWithOthers
+                    mode:AVAudioSessionModeDefault
+                 options:AVAudioSessionCategoryOptionMixWithOthers
                    error:nil];
     [session setActive:YES error:nil];
 }
@@ -144,11 +168,183 @@ static void wloc_open_shadowrocket_app(void) {
                                        error:nil];
 }
 
+- (BOOL)ensureControllerAttached {
+    UIWindow *window = wloc_active_key_window();
+    if (!window) return NO;
+
+    if (!self.sourceView) {
+        WLOCSampleBufferView *sv = [[WLOCSampleBufferView alloc] initWithFrame:CGRectMake(16, 120, 280, 140)];
+        sv.backgroundColor = UIColor.clearColor;
+        sv.userInteractionEnabled = NO;
+        sv.alpha = 0.02; /* Must stay non-zero & attached in active key window for iOS 16 PiP eligibility */
+        sv.displayLayer.videoGravity = AVLayerVideoGravityResizeAspect;
+        [window addSubview:sv];
+        self.sourceView = sv;
+    } else if (self.sourceView.superview != window) {
+        [self.sourceView removeFromSuperview];
+        [window addSubview:self.sourceView];
+    }
+
+    if (!self.pipController) {
+        AVPictureInPictureControllerContentSource *source =
+            [[AVPictureInPictureControllerContentSource alloc]
+                initWithSampleBufferDisplayLayer:self.sourceView.displayLayer
+                                playbackDelegate:self];
+        AVPictureInPictureController *controller =
+            [[AVPictureInPictureController alloc] initWithContentSource:source];
+        controller.delegate = self;
+        controller.requiresLinearPlayback = YES;
+        controller.canStartPictureInPictureAutomaticallyFromInline = YES;
+        self.pipController = controller;
+        [controller addObserver:self
+                     forKeyPath:@"pictureInPicturePossible"
+                        options:NSKeyValueObservingOptionInitial | NSKeyValueObservingOptionNew
+                        context:kWLOCPiPPossibleContext];
+        self.observingPossible = YES;
+    }
+
+    return YES;
+}
+
+- (void)cleanupControllerResourcesStoppingPiP:(BOOL)stopActive {
+    [self invalidateTimers];
+    self.wantsAutoStart = NO;
+
+    AVPictureInPictureController *controller = self.pipController;
+    if (controller) {
+        if (self.observingPossible) {
+            [controller removeObserver:self
+                            forKeyPath:@"pictureInPicturePossible"
+                               context:kWLOCPiPPossibleContext];
+            self.observingPossible = NO;
+        }
+        controller.delegate = nil;
+        if (stopActive && controller.isPictureInPictureActive) {
+            [controller stopPictureInPicture];
+        }
+    }
+    self.pipController = nil;
+
+    [self.sourceView removeFromSuperview];
+    self.sourceView = nil;
+    self.pipActive = NO;
+    [self deactivateAudioSession];
+}
+
+- (void)observeValueForKeyPath:(nullable NSString *)keyPath
+                      ofObject:(nullable id)object
+                        change:(nullable NSDictionary<NSKeyValueChangeKey,id> *)change
+                       context:(nullable void *)context {
+    if (context != kWLOCPiPPossibleContext) {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    (void)change;
+    __weak typeof(self) weakSelf = self;
+    dispatch_block_t block = ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || object != s.pipController) return;
+        if (s.pipController.isPictureInPicturePossible) {
+            [s tryStartPiPIfDesired];
+        }
+    };
+    if (NSThread.isMainThread) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
+}
+
 - (void)openPendingTargetApp {
     if (self.openShadowrocketMode) {
-        wloc_open_shadowrocket_app();
+        NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
+        if ([UIApplication.sharedApplication canOpenURL:url]) {
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        } else {
+            [self notifyStatus:pl("Shadowrocket not found — install or open it manually",
+                                  "未检测到小火箭，请手动切换打开")];
+        }
     } else {
         wloc_open_location_settings();
+    }
+}
+
+- (void)tryStartPiPIfDesired {
+    if (!self.wantsAutoStart || !self.pipController) return;
+    if (!self.pipController.isPictureInPictureActive &&
+        self.pipController.isPictureInPicturePossible) {
+        [self.startTimeoutTimer invalidate];
+        self.startTimeoutTimer = nil;
+        self.wantsAutoStart = NO;
+        [self.pipController startPictureInPicture];
+    }
+}
+
+- (void)startHeartbeat {
+    [self.heartbeatTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.heartbeatTimer = [NSTimer scheduledTimerWithTimeInterval:1.5 repeats:YES block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s || !s.sourceView) {
+            [timer invalidate];
+            return;
+        }
+        [s enqueueCurrentFrame];
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.heartbeatTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)startModeTimer {
+    [self.countdownTimer invalidate];
+    BOOL isSetup = (self.currentMode == WLOCPiPGuideModeRocketSetup);
+    if (isSetup) {
+        __weak typeof(self) weakSelf = self;
+        self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:(NSTimeInterval)kSetupAutoStopSec
+                                                              repeats:NO
+                                                                block:^(NSTimer *timer) {
+            (void)timer;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s stopGuide];
+        }];
+        [NSRunLoop.mainRunLoop addTimer:self.countdownTimer forMode:NSRunLoopCommonModes];
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) {
+            [timer invalidate];
+            return;
+        }
+        s.elapsedSeconds += 1;
+        [s enqueueCurrentFrame];
+        if (s.elapsedSeconds >= kAutoStopSec) {
+            [s stopGuide];
+        }
+    }];
+    [NSRunLoop.mainRunLoop addTimer:self.countdownTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)handleStartFailureWithMessage:(NSString *)message {
+    BOOL shouldOpen = self.pendingOpenTarget && !self.openedTargetOnce;
+    BOOL openRocket = self.openShadowrocketMode;
+    self.openedTargetOnce = YES;
+
+    [self notifyStatus:message];
+    [self cleanupControllerResourcesStoppingPiP:NO];
+
+    if (shouldOpen) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (openRocket) {
+                NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
+                if ([UIApplication.sharedApplication canOpenURL:url]) {
+                    [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+                }
+            } else {
+                wloc_open_location_settings();
+            }
+        });
     }
 }
 
@@ -156,15 +352,23 @@ static void wloc_open_shadowrocket_app(void) {
                    targetName:(nullable NSString *)targetName
                    openTarget:(BOOL)openTarget
              openShadowrocket:(BOOL)openRocket {
-    if (![self isSupported] || !self.pipController || !self.sourceView) {
+    if (![self isSupported]) {
+        [self notifyStatus:pl("PiP is not supported on this device", "当前设备不支持画中画小窗")];
         if (openTarget) {
-            if (openRocket) wloc_open_shadowrocket_app();
-            else wloc_open_location_settings();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.9 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                if (openRocket) {
+                    NSURL *url = [NSURL URLWithString:@"shadowrocket://"];
+                    if ([UIApplication.sharedApplication canOpenURL:url]) {
+                        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+                    }
+                } else {
+                    wloc_open_location_settings();
+                }
+            });
         }
         return;
     }
 
-    [self invalidateTimers];
     self.currentMode = mode;
     self.currentTargetName = targetName ?: @"";
     self.elapsedSeconds = 0;
@@ -173,12 +377,12 @@ static void wloc_open_shadowrocket_app(void) {
     self.openShadowrocketMode = openRocket;
     self.openedTargetOnce = NO;
 
-    [self activateAudioSession];
-    [self enqueueCurrentFrame];
-
-    if (self.pipController.isPictureInPictureActive) {
+    if (self.pipController && self.pipController.isPictureInPictureActive) {
+        [self invalidateTimers];
         self.pipStartedAt = CFAbsoluteTimeGetCurrent();
-        [self startTimer];
+        [self enqueueCurrentFrame];
+        [self startHeartbeat];
+        [self startModeTimer];
         if (openTarget) {
             self.openedTargetOnce = YES;
             [self openPendingTargetApp];
@@ -186,41 +390,54 @@ static void wloc_open_shadowrocket_app(void) {
         return;
     }
 
-    if (self.pipController.isPictureInPicturePossible) {
-        [self.pipController startPictureInPicture];
-        [self startTimer];
+    /* Reset any stale non-active controller before attaching to the active key window */
+    [self cleanupControllerResourcesStoppingPiP:NO];
+    [self activateAudioSession];
+
+    if (![self ensureControllerAttached]) {
+        [self handleStartFailureWithMessage:pl("PiP window not ready — try again",
+                                               "小窗尚未就绪，请重试")];
         return;
     }
 
-    /* Wait briefly for AVSampleBufferDisplayLayer to become PiP-ready */
-    self.startRetriesLeft = 10;
+    self.wantsAutoStart = YES;
+    [self enqueueCurrentFrame];
+    [self startHeartbeat];
+
     __weak typeof(self) weakSelf = self;
-    self.startRetryTimer = [NSTimer scheduledTimerWithTimeInterval:0.15 repeats:YES block:^(NSTimer *timer) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s tryStartPiPIfDesired];
+    });
+
+    self.startRetriesLeft = kStartRetryMaxTicks;
+    self.startTimeoutTimer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) {
             [timer invalidate];
             return;
         }
+        if (s.pipActive || (s.pipController && s.pipController.isPictureInPictureActive)) {
+            [timer invalidate];
+            s.startTimeoutTimer = nil;
+            return;
+        }
         [s enqueueCurrentFrame];
         if (s.pipController.isPictureInPicturePossible) {
             [timer invalidate];
-            s.startRetryTimer = nil;
-            [s.pipController startPictureInPicture];
-            [s startTimer];
+            s.startTimeoutTimer = nil;
+            [s tryStartPiPIfDesired];
             return;
         }
-        s.startRetriesLeft--;
+        s.startRetriesLeft -= 1;
         if (s.startRetriesLeft <= 0) {
             [timer invalidate];
-            s.startRetryTimer = nil;
-            [s deactivateAudioSession];
-            if (s.pendingOpenTarget && !s.openedTargetOnce) {
-                s.openedTargetOnce = YES;
-                [s openPendingTargetApp];
-            }
+            s.startTimeoutTimer = nil;
+            [s handleStartFailureWithMessage:pl("PiP could not start — check Settings → General → Picture in Picture",
+                                                "小窗未能弹出，请检查「设置 → 通用 → 画中画」是否已开启")];
         }
     }];
-    [NSRunLoop.mainRunLoop addTimer:self.startRetryTimer forMode:NSRunLoopCommonModes];
+    [NSRunLoop.mainRunLoop addTimer:self.startTimeoutTimer forMode:NSRunLoopCommonModes];
 }
 
 - (void)startGuideWithMode:(WLOCPiPGuideMode)mode
@@ -239,36 +456,8 @@ static void wloc_open_shadowrocket_app(void) {
                openShadowrocket:YES];
 }
 
-- (void)startTimer {
-    [self.countdownTimer invalidate];
-    BOOL isSetup = (self.currentMode == WLOCPiPGuideModeRocketSetup);
-    NSTimeInterval interval = isSetup ? 5.0 : 1.0;
-    NSInteger step = isSetup ? 5 : 1;
-    NSInteger maxSec = isSetup ? kSetupAutoStopSec : kAutoStopSec;
-
-    __weak typeof(self) weakSelf = self;
-    self.countdownTimer = [NSTimer scheduledTimerWithTimeInterval:interval repeats:YES block:^(NSTimer *timer) {
-        __strong typeof(weakSelf) s = weakSelf;
-        if (!s) {
-            [timer invalidate];
-            return;
-        }
-        s.elapsedSeconds += step;
-        [s enqueueCurrentFrame];
-        if (s.elapsedSeconds >= maxSec) {
-            [s stopGuide];
-        }
-    }];
-    [NSRunLoop.mainRunLoop addTimer:self.countdownTimer forMode:NSRunLoopCommonModes];
-}
-
 - (void)stopGuide {
-    [self invalidateTimers];
-    if (self.pipController.isPictureInPictureActive) {
-        [self.pipController stopPictureInPicture];
-    }
-    self.pipActive = NO;
-    [self deactivateAudioSession];
+    [self cleanupControllerResourcesStoppingPiP:YES];
 }
 
 #pragma mark - Frame Rendering (CVPixelBuffer -> CMSampleBuffer)
@@ -442,6 +631,10 @@ static void wloc_open_shadowrocket_app(void) {
     if (!self.sourceView) return;
     AVSampleBufferDisplayLayer *layer = self.sourceView.displayLayer;
 
+    if (layer.status == AVQueuedSampleBufferRenderingStatusFailed || layer.requiresFlushToResumeDecoding) {
+        [layer flush];
+    }
+
     NSDictionary *attrs = @{
         (id)kCVPixelBufferCGImageCompatibilityKey: @YES,
         (id)kCVPixelBufferCGBitmapContextCompatibilityKey: @YES,
@@ -490,9 +683,10 @@ static void wloc_open_shadowrocket_app(void) {
         return;
     }
 
+    self.frameCounter += 1;
     CMSampleTimingInfo timing;
-    timing.duration = kCMTimeInvalid;
-    timing.presentationTimeStamp = CMTimeMakeWithSeconds(CFAbsoluteTimeGetCurrent(), 600);
+    timing.duration = CMTimeMake(1, 30);
+    timing.presentationTimeStamp = CMTimeMake(self.frameCounter, 30);
     timing.decodeTimeStamp = kCMTimeInvalid;
 
     CMSampleBufferRef sampleBuffer = NULL;
@@ -507,9 +701,6 @@ static void wloc_open_shadowrocket_app(void) {
             CFMutableDictionaryRef dict = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(attach, 0);
             CFDictionarySetValue(dict, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
         }
-        if (layer.status == AVQueuedSampleBufferRenderingStatusFailed) {
-            [layer flush];
-        }
         [layer enqueueSampleBuffer:sampleBuffer];
         CFRelease(sampleBuffer);
     }
@@ -520,13 +711,17 @@ static void wloc_open_shadowrocket_app(void) {
 #pragma mark - AVPictureInPictureControllerDelegate
 
 - (void)pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
-    (void)pictureInPictureController;
+    if (pictureInPictureController != self.pipController) return;
+    [self.startTimeoutTimer invalidate];
+    self.startTimeoutTimer = nil;
+    self.wantsAutoStart = NO;
     self.pipActive = YES;
     self.pipStartedAt = CFAbsoluteTimeGetCurrent();
+    [self startModeTimer];
     if (self.pendingOpenTarget && !self.openedTargetOnce) {
         self.openedTargetOnce = YES;
         __weak typeof(self) weakSelf = self;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
             if (s) [s openPendingTargetApp];
         });
@@ -535,22 +730,15 @@ static void wloc_open_shadowrocket_app(void) {
 
 - (void)pictureInPictureController:(AVPictureInPictureController *)pictureInPictureController
 failedToStartPictureInPictureWithError:(NSError *)error {
-    (void)pictureInPictureController;
-    (void)error;
-    self.pipActive = NO;
-    [self invalidateTimers];
-    [self deactivateAudioSession];
-    if (self.pendingOpenTarget && !self.openedTargetOnce) {
-        self.openedTargetOnce = YES;
-        [self openPendingTargetApp];
-    }
+    if (pictureInPictureController != self.pipController) return;
+    NSString *detail = error.localizedDescription ?: @"unknown error";
+    NSString *msg = [NSString stringWithFormat:pl("PiP failed: %@", "小窗启动失败：%@"), detail];
+    [self handleStartFailureWithMessage:msg];
 }
 
 - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
-    (void)pictureInPictureController;
-    self.pipActive = NO;
-    [self invalidateTimers];
-    [self deactivateAudioSession];
+    if (pictureInPictureController != self.pipController) return;
+    [self cleanupControllerResourcesStoppingPiP:NO];
 }
 
 #pragma mark - AVPictureInPictureSampleBufferPlaybackDelegate
@@ -578,8 +766,9 @@ failedToStartPictureInPictureWithError:(NSError *)error {
 
 - (void)pictureInPictureController:(AVPictureInPictureController *)pictureInPictureController
          didTransitionToRenderSize:(CMVideoDimensions)newRenderSize {
-    (void)pictureInPictureController;
     (void)newRenderSize;
+    if (pictureInPictureController != self.pipController) return;
+    [self enqueueCurrentFrame];
 }
 
 - (void)pictureInPictureController:(AVPictureInPictureController *)pictureInPictureController

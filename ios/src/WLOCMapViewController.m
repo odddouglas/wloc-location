@@ -193,7 +193,11 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
     [self buildTopOverlays];
     [self buildBottomCard];
     [self buildToast];
-    [WLOCPiPGuideManager.shared attachToHostView:self.view];
+    __weak typeof(self) pipWeakSelf = self;
+    WLOCPiPGuideManager.shared.onStatusMessage = ^(NSString *message) {
+        __strong typeof(pipWeakSelf) s = pipWeakSelf;
+        if (s) [s showToast:message];
+    };
 
     [self applyMapLayer:WLOCStorage.shared.mapLayerIndex];
     [self updateFavoriteItems];

@@ -51,7 +51,7 @@ done
     -framework UIKit -framework Foundation -framework CoreGraphics -framework MapKit \
     -framework CoreLocation -framework Security -framework CoreFoundation \
     -framework AVKit -framework AVFoundation -framework CoreMedia -framework CoreVideo \
-    -lSystem -lobjc
+    -lsqlite3 -lSystem -lobjc
 
 helper_c_sources=(
     localization.c

@@ -918,7 +918,7 @@ typedef NS_ENUM(NSInteger, WLOCTrustdState) {
 }
 
 - (void)setTrustdState:(WLOCTrustdState)state {
-    self.trustdState = state;
+    _trustdState = state;
     UIColor *dotColor = UIColor.systemGrayColor;
     NSString *statusText = ml("Checking…", "检测中…");
     UIColor *btnColor = UIColor.systemBlueColor;

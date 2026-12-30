@@ -141,7 +141,6 @@ static BOOL wloc_contains_cjk(NSString *text) {
 @property(nonatomic, strong) UISegmentedControl *modeSegment;
 @property(nonatomic, strong) UIView *locatePane;
 @property(nonatomic, strong) UIView *favoritesPane;
-@property(nonatomic, strong) UIView *rocketPane;
 
 /* Locate pane */
 @property(nonatomic, strong) UILabel *eyebrowLabel;
@@ -151,9 +150,12 @@ static BOOL wloc_contains_cjk(NSString *text) {
 @property(nonatomic, strong) UIButton *paramsPillButton;
 @property(nonatomic, strong) UIButton *coordsPillButton;
 @property(nonatomic, strong) UIButton *primaryActionButton;
-@property(nonatomic, strong) UIStackView *activeSecondaryRow;
 @property(nonatomic, strong) UIButton *stopButton;
-@property(nonatomic, strong) UIButton *refreshLocButton;
+@property(nonatomic) BOOL primaryBusy;
+@property(nonatomic) BOOL stopBusy;
+@property(nonatomic) BOOL verifyLocationAfterReturn;
+@property(nonatomic) BOOL didAutoFocusInitialLocation;
+@property(nonatomic) BOOL userDidManuallySelect;
 
 /* Favorites pane */
 @property(nonatomic, strong) UILabel *favCountLabel;
@@ -162,15 +164,9 @@ static BOOL wloc_contains_cjk(NSString *text) {
 @property(nonatomic, strong) NSArray<WLOCFavorite *> *favoriteItems;
 @property(nonatomic, strong) NSArray<WLOCFavorite *> *recentItems;
 
-/* Setup pane (2 bars: ① trustd rule + reboot, ② Shadowrocket PiP) */
+/* Rule & bridge state */
 @property(nonatomic) WLOCRuleStatus trustdStatus;
 @property(nonatomic, strong, nullable) WLOCRuleDiagnosis *ruleDiagnosis;
-@property(nonatomic, strong) UIView *trustdDot;
-@property(nonatomic, strong) UILabel *trustdStatusLabel;
-@property(nonatomic, strong) UIButton *trustdActionButton;
-@property(nonatomic, strong) UIView *rocketDot;
-@property(nonatomic, strong) UILabel *rocketStatusLabel;
-@property(nonatomic, strong) UIButton *rocketPrimaryButton;
 @property(nonatomic) BOOL awaitingRocketSetupReturn;
 @property(nonatomic) BOOL hasBecameActiveOnce;
 
@@ -440,7 +436,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [statusBlur.contentView addSubview:self.statusLabel];
     [statusBlur.contentView addSubview:chev];
 
-    UITapGestureRecognizer *statusTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openSetupSheet)];
+    UITapGestureRecognizer *statusTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(statusCapsuleTapped)];
     [statusContainer addGestureRecognizer:statusTap];
 
     [NSLayoutConstraint activateConstraints:@[
@@ -556,19 +552,19 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [grabberWrap addSubview:grabber];
     [NSLayoutConstraint activateConstraints:@[
         [grabber.centerXAnchor constraintEqualToAnchor:grabberWrap.centerXAnchor],
-        [grabber.topAnchor constraintEqualToAnchor:grabberWrap.topAnchor constant:4],
-        [grabber.bottomAnchor constraintEqualToAnchor:grabberWrap.bottomAnchor constant:-4]
+        [grabber.topAnchor constraintEqualToAnchor:grabberWrap.topAnchor constant:6],
+        [grabber.bottomAnchor constraintEqualToAnchor:grabberWrap.bottomAnchor constant:-6]
     ]];
     UITapGestureRecognizer *grabTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(toggleCardCollapsed)];
     [grabberWrap addGestureRecognizer:grabTap];
 
-    UISwipeGestureRecognizer *swipeDown = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(collapseBottomCard)];
-    swipeDown.direction = UISwipeGestureRecognizerDirectionDown;
-    [cardContainer addGestureRecognizer:swipeDown];
+    UISwipeGestureRecognizer *grabSwipeDown = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(collapseBottomCard)];
+    grabSwipeDown.direction = UISwipeGestureRecognizerDirectionDown;
+    [grabberWrap addGestureRecognizer:grabSwipeDown];
 
-    UISwipeGestureRecognizer *swipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(expandBottomCard)];
-    swipeUp.direction = UISwipeGestureRecognizerDirectionUp;
-    [cardContainer addGestureRecognizer:swipeUp];
+    UISwipeGestureRecognizer *grabSwipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(expandBottomCard)];
+    grabSwipeUp.direction = UISwipeGestureRecognizerDirectionUp;
+    [grabberWrap addGestureRecognizer:grabSwipeUp];
 
     /* Collapsed compact bar */
     self.collapsedBar = [UIView new];
@@ -604,31 +600,33 @@ static BOOL wloc_contains_cjk(NSString *text) {
     ]];
     UITapGestureRecognizer *cTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(expandBottomCard)];
     [self.collapsedBar addGestureRecognizer:cTap];
+    UISwipeGestureRecognizer *cSwipeUp = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(expandBottomCard)];
+    cSwipeUp.direction = UISwipeGestureRecognizerDirectionUp;
+    [self.collapsedBar addGestureRecognizer:cSwipeUp];
 
-    /* 3-Segment Control */
+    /* 2-Segment Control (Setup is accessible via top-left status capsule & gear icon) */
     self.modeSegment = [[UISegmentedControl alloc] initWithItems:@[
         ml("Locate", "定位"),
-        ml("Favorites", "收藏"),
-        ml("Setup", "配置")
+        ml("Favorites", "收藏")
     ]];
     self.modeSegment.selectedSegmentIndex = 0;
     [self.modeSegment addTarget:self action:@selector(modeSegmentChanged) forControlEvents:UIControlEventValueChanged];
     [self.modeSegment.heightAnchor constraintEqualToConstant:34].active = YES;
+    UISwipeGestureRecognizer *segSwipeDown = [[UISwipeGestureRecognizer alloc] initWithTarget:self action:@selector(collapseBottomCard)];
+    segSwipeDown.direction = UISwipeGestureRecognizerDirectionDown;
+    [self.modeSegment addGestureRecognizer:segSwipeDown];
 
     /* Build panes */
     self.locatePane = [self buildLocatePane];
     self.favoritesPane = [self buildFavoritesPane];
     self.favoritesPane.hidden = YES;
-    self.rocketPane = [self buildRocketPane];
-    self.rocketPane.hidden = YES;
 
     UIStackView *stack = [[UIStackView alloc] initWithArrangedSubviews:@[
         grabberWrap,
         self.collapsedBar,
         self.modeSegment,
         self.locatePane,
-        self.favoritesPane,
-        self.rocketPane
+        self.favoritesPane
     ]];
     stack.axis = UILayoutConstraintAxisVertical;
     stack.spacing = 12;
@@ -739,43 +737,27 @@ static BOOL wloc_contains_cjk(NSString *text) {
     self.primaryActionButton.layer.cornerRadius = 24;
     self.primaryActionButton.layer.borderWidth = 1.0;
     self.primaryActionButton.layer.borderColor = [UIColor.systemBlueColor colorWithAlphaComponent:0.35].CGColor;
-    [self.primaryActionButton addTarget:self action:@selector(saveLocation) forControlEvents:UIControlEventTouchUpInside];
+    [self.primaryActionButton addTarget:self action:@selector(primaryActionTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.primaryActionButton.heightAnchor constraintEqualToConstant:48].active = YES;
 
-    /* Secondary row shown when active */
+    /* Single secondary action shown when active (Stop & Restore) */
     UIButtonConfiguration *stopCfg = [UIButtonConfiguration tintedButtonConfiguration];
     stopCfg.title = ml("Stop & Restore", "停止并恢复");
     stopCfg.baseBackgroundColor = UIColor.systemRedColor;
     stopCfg.baseForegroundColor = UIColor.systemRedColor;
     stopCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    stopCfg.image = [UIImage systemImageNamed:@"stop.circle" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]];
-    stopCfg.imagePadding = 5;
+    stopCfg.image = [UIImage systemImageNamed:@"stop.circle" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13.5 weight:UIImageSymbolWeightSemibold]];
+    stopCfg.imagePadding = 6;
     self.stopButton = [UIButton buttonWithConfiguration:stopCfg primaryAction:nil];
     [self.stopButton addTarget:self action:@selector(clearLocation) forControlEvents:UIControlEventTouchUpInside];
-    [self.stopButton.heightAnchor constraintEqualToConstant:38].active = YES;
-
-    UIButtonConfiguration *refCfg = [UIButtonConfiguration tintedButtonConfiguration];
-    refCfg.title = ml("PiP Refresh", "小窗刷新");
-    refCfg.baseBackgroundColor = UIColor.systemGrayColor;
-    refCfg.baseForegroundColor = UIColor.labelColor;
-    refCfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    refCfg.image = [UIImage systemImageNamed:@"pip.enter" withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]];
-    refCfg.imagePadding = 5;
-    self.refreshLocButton = [UIButton buttonWithConfiguration:refCfg primaryAction:nil];
-    [self.refreshLocButton addTarget:self action:@selector(launchPiPRefreshGuide) forControlEvents:UIControlEventTouchUpInside];
-    [self.refreshLocButton.heightAnchor constraintEqualToConstant:38].active = YES;
-
-    self.activeSecondaryRow = [[UIStackView alloc] initWithArrangedSubviews:@[self.stopButton, self.refreshLocButton]];
-    self.activeSecondaryRow.axis = UILayoutConstraintAxisHorizontal;
-    self.activeSecondaryRow.distribution = UIStackViewDistributionFillEqually;
-    self.activeSecondaryRow.spacing = 8;
-    self.activeSecondaryRow.hidden = YES;
+    [self.stopButton.heightAnchor constraintEqualToConstant:40].active = YES;
+    self.stopButton.hidden = YES;
 
     UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[
         headerRow,
         pillRow,
         self.primaryActionButton,
-        self.activeSecondaryRow
+        self.stopButton
     ]];
     pane.axis = UILayoutConstraintAxisVertical;
     pane.spacing = 10;
@@ -807,147 +789,6 @@ static BOOL wloc_contains_cjk(NSString *text) {
     UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[head, self.favoritesTable]];
     pane.axis = UILayoutConstraintAxisVertical;
     pane.spacing = 6;
-    return pane;
-}
-
-- (UIButton *)softCapsuleButton:(NSString *)title symbol:(NSString *)symbol color:(UIColor *)color action:(SEL)action {
-    UIButtonConfiguration *cfg = [UIButtonConfiguration tintedButtonConfiguration];
-    cfg.title = title;
-    cfg.baseBackgroundColor = color;
-    cfg.baseForegroundColor = color;
-    cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    cfg.image = [UIImage systemImageNamed:symbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold]];
-    cfg.imagePadding = 5;
-    cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *inc) {
-        NSMutableDictionary *d = [inc mutableCopy];
-        d[NSFontAttributeName] = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        return d;
-    };
-    UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
-    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [btn.heightAnchor constraintEqualToConstant:42].active = YES;
-    return btn;
-}
-
-- (UIButton *)compactActionCapsule:(NSString *)title color:(UIColor *)color action:(SEL)action {
-    UIButtonConfiguration *cfg = [UIButtonConfiguration tintedButtonConfiguration];
-    cfg.title = title;
-    cfg.baseBackgroundColor = color;
-    cfg.baseForegroundColor = color;
-    cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    cfg.contentInsets = NSDirectionalEdgeInsetsMake(7, 12, 7, 12);
-    cfg.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *inc) {
-        NSMutableDictionary *d = [inc mutableCopy];
-        d[NSFontAttributeName] = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-        return d;
-    };
-    UIButton *btn = [UIButton buttonWithConfiguration:cfg primaryAction:nil];
-    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
-    [btn.heightAnchor constraintEqualToConstant:36].active = YES;
-    [btn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    [btn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
-    return btn;
-}
-
-- (UIView *)buildSetupBarWithEyebrow:(NSString *)eyebrow
-                                 dot:(UIView * __autoreleasing *)outDot
-                         statusLabel:(UILabel * __autoreleasing *)outLabel
-                              button:(UIButton *)button {
-    UIView *bar = [UIView new];
-    bar.backgroundColor = [UIColor.secondarySystemFillColor colorWithAlphaComponent:0.55];
-    bar.layer.cornerRadius = 14;
-
-    UILabel *eye = [UILabel new];
-    eye.text = eyebrow;
-    eye.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
-    eye.textColor = UIColor.secondaryLabelColor;
-
-    UIView *dot = [UIView new];
-    dot.translatesAutoresizingMaskIntoConstraints = NO;
-    dot.layer.cornerRadius = 4;
-    dot.backgroundColor = UIColor.systemGrayColor;
-    [dot.widthAnchor constraintEqualToConstant:8].active = YES;
-    [dot.heightAnchor constraintEqualToConstant:8].active = YES;
-
-    UILabel *status = [UILabel new];
-    status.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightSemibold];
-    status.textColor = UIColor.labelColor;
-    status.numberOfLines = 1;
-    status.lineBreakMode = NSLineBreakByTruncatingTail;
-
-    UIStackView *statusRow = [[UIStackView alloc] initWithArrangedSubviews:@[dot, status]];
-    statusRow.axis = UILayoutConstraintAxisHorizontal;
-    statusRow.alignment = UIStackViewAlignmentCenter;
-    statusRow.spacing = 6;
-
-    UIStackView *leftCol = [[UIStackView alloc] initWithArrangedSubviews:@[eye, statusRow]];
-    leftCol.axis = UILayoutConstraintAxisVertical;
-    leftCol.spacing = 3;
-
-    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[leftCol, button]];
-    row.axis = UILayoutConstraintAxisHorizontal;
-    row.alignment = UIStackViewAlignmentCenter;
-    row.spacing = 10;
-    row.translatesAutoresizingMaskIntoConstraints = NO;
-    [bar addSubview:row];
-
-    [NSLayoutConstraint activateConstraints:@[
-        [row.topAnchor constraintEqualToAnchor:bar.topAnchor constant:10],
-        [row.bottomAnchor constraintEqualToAnchor:bar.bottomAnchor constant:-10],
-        [row.leadingAnchor constraintEqualToAnchor:bar.leadingAnchor constant:12],
-        [row.trailingAnchor constraintEqualToAnchor:bar.trailingAnchor constant:-10]
-    ]];
-
-    if (outDot) *outDot = dot;
-    if (outLabel) *outLabel = status;
-    return bar;
-}
-
-- (UIView *)buildRocketPane {
-    self.trustdActionButton = [self compactActionCapsule:ml("Check", "检查")
-                                                   color:UIColor.systemBlueColor
-                                                  action:@selector(trustdBarAction)];
-    UIView *trustdDot = nil;
-    UILabel *trustdLbl = nil;
-    UIView *trustdBar = [self buildSetupBarWithEyebrow:ml("1. trustd Pinning Rule", "① trustd 证书规则")
-                                                   dot:&trustdDot
-                                           statusLabel:&trustdLbl
-                                                button:self.trustdActionButton];
-    self.trustdDot = trustdDot;
-    self.trustdStatusLabel = trustdLbl;
-
-    self.rocketPrimaryButton = [self compactActionCapsule:ml("Setup PiP", "小窗配置")
-                                                    color:UIColor.systemIndigoColor
-                                                   action:@selector(rocketPrimaryAction)];
-    UIView *rocketDot = nil;
-    UILabel *rocketLbl = nil;
-    UIView *rocketBar = [self buildSetupBarWithEyebrow:ml("2. Shadowrocket Bridge", "② 小火箭桥接")
-                                                   dot:&rocketDot
-                                           statusLabel:&rocketLbl
-                                                button:self.rocketPrimaryButton];
-    self.rocketDot = rocketDot;
-    self.rocketStatusLabel = rocketLbl;
-
-    UIButton *recheckBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [recheckBtn setTitle:ml("Re-check All", "全部重检") forState:UIControlStateNormal];
-    recheckBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    recheckBtn.tintColor = UIColor.secondaryLabelColor;
-    [recheckBtn addTarget:self action:@selector(recheckAllStatus) forControlEvents:UIControlEventTouchUpInside];
-
-    UIButton *manageBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    [manageBtn setTitle:ml("Full Logs & Settings →", "完整日志与高级设置 →") forState:UIControlStateNormal];
-    manageBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    manageBtn.tintColor = UIColor.systemBlueColor;
-    [manageBtn addTarget:self action:@selector(openSetupSheet) forControlEvents:UIControlEventTouchUpInside];
-
-    UIStackView *linkRow = [[UIStackView alloc] initWithArrangedSubviews:@[recheckBtn, manageBtn]];
-    linkRow.axis = UILayoutConstraintAxisHorizontal;
-    linkRow.distribution = UIStackViewDistributionEqualSpacing;
-    [linkRow.heightAnchor constraintEqualToConstant:26].active = YES;
-
-    UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[trustdBar, rocketBar, linkRow]];
-    pane.axis = UILayoutConstraintAxisVertical;
-    pane.spacing = 8;
     return pane;
 }
 
@@ -1020,7 +861,6 @@ static BOOL wloc_contains_cjk(NSString *text) {
         self.modeSegment.hidden = collapsed;
         self.locatePane.hidden = collapsed || (idx != 0);
         self.favoritesPane.hidden = collapsed || (idx != 1);
-        self.rocketPane.hidden = collapsed || (idx != 2);
         [self.view layoutIfNeeded];
     };
     if (animated) {
@@ -1043,11 +883,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     NSInteger idx = self.modeSegment.selectedSegmentIndex;
     self.locatePane.hidden = (idx != 0);
     self.favoritesPane.hidden = (idx != 1);
-    self.rocketPane.hidden = (idx != 2);
     if (idx == 1) [self updateFavoriteItems];
-    if (idx == 2 && (self.trustdStatus == WLOCRuleStatusChecking || self.trustdStatus == WLOCRuleStatusError)) {
-        [self checkTrustdRuleStatusPresentingDecision:NO];
-    }
 }
 
 - (void)handleRuleDiagnosisNotification:(NSNotification *)note {
@@ -1059,75 +895,72 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
 - (void)applyTrustdCheckingState {
     self.trustdStatus = WLOCRuleStatusChecking;
-    self.trustdDot.backgroundColor = UIColor.systemGrayColor;
-    self.trustdStatusLabel.text = ml("Checking…", "检测中…");
-    self.trustdStatusLabel.textColor = UIColor.labelColor;
-    if (self.trustdActionButton) {
-        UIButtonConfiguration *cfg = self.trustdActionButton.configuration;
-        cfg.title = ml("Check", "检查");
-        cfg.baseBackgroundColor = UIColor.systemBlueColor;
-        cfg.baseForegroundColor = UIColor.systemBlueColor;
-        self.trustdActionButton.configuration = cfg;
-    }
     [self updateTopStatusCapsule];
 }
 
 - (void)applyRuleDiagnosis:(WLOCRuleDiagnosis *)diag {
     self.ruleDiagnosis = diag;
     self.trustdStatus = diag.status;
-    UIColor *dotColor = UIColor.systemGrayColor;
-    UIColor *btnColor = UIColor.systemBlueColor;
-    UIColor *textColor = UIColor.labelColor;
-    NSString *btnTitle = ml("Check", "检查");
-
-    switch (diag.status) {
-        case WLOCRuleStatusUnlockedReady:
-            dotColor = UIColor.systemGreenColor;
-            btnColor = UIColor.systemGreenColor;
-            btnTitle = ml("Check", "检查");
-            break;
-        case WLOCRuleStatusUnlockedNeedReboot:
-        case WLOCRuleStatusRestoredNeedReboot:
-            dotColor = UIColor.systemOrangeColor;
-            textColor = UIColor.systemOrangeColor;
-            btnColor = UIColor.systemOrangeColor;
-            btnTitle = ml("Reboot", "立即重启");
-            break;
-        case WLOCRuleStatusLocked:
-            dotColor = UIColor.systemOrangeColor;
-            textColor = UIColor.systemOrangeColor;
-            btnColor = UIColor.systemOrangeColor;
-            btnTitle = ml("Remove", "立即移除");
-            break;
-        case WLOCRuleStatusError:
-            dotColor = UIColor.systemRedColor;
-            textColor = UIColor.systemRedColor;
-            btnColor = UIColor.systemBlueColor;
-            btnTitle = ml("Re-check", "重检");
-            break;
-        case WLOCRuleStatusChecking:
-        default:
-            [self applyTrustdCheckingState];
-            return;
-    }
-
-    self.trustdDot.backgroundColor = dotColor;
-    self.trustdStatusLabel.text = diag.badgeTitle;
-    self.trustdStatusLabel.textColor = textColor;
-    if (self.trustdActionButton) {
-        UIButtonConfiguration *cfg = self.trustdActionButton.configuration;
-        cfg.title = btnTitle;
-        cfg.baseBackgroundColor = btnColor;
-        cfg.baseForegroundColor = btnColor;
-        self.trustdActionButton.configuration = cfg;
-    }
     [self updateTopStatusCapsule];
+}
+
+- (BOOL)isSystemLocationDriftedFromActive:(double * _Nullable)outMeters {
+    WLOCActiveLocation *active = WLOCBridgeClient.shared.lastActive;
+    if (!active || !self.realUserLocation) return NO;
+    CLLocation *target = [[CLLocation alloc] initWithLatitude:active.latitude longitude:active.longitude];
+    CLLocationDistance dist = [self.realUserLocation distanceFromLocation:target];
+    if (outMeters) *outMeters = dist;
+    double threshold = MAX(500.0, (double)active.randomRadius * 2.0 + 300.0);
+    return dist > threshold;
+}
+
+- (void)classifyBridgeError:(NSString *)err {
+    BOOL isTLS = ([err containsString:@"TLS"] || [err containsString:@"证书"]);
+    BOOL isMITM = ([err containsString:@"HTTP"] || [err containsString:@"MITM"] || [err containsString:@"拦截"]);
+    self.lastBridgeErrorIsVPNOff = (!isTLS && !isMITM);
+    if (isTLS) {
+        self.lastBridgeShortReason = ml("TLS rejected · CA/rule", "证书被拒 · 查规则/CA");
+    } else if (isMITM) {
+        self.lastBridgeShortReason = ml("Module/MITM off", "未启用模块/MITM");
+    } else {
+        self.lastBridgeShortReason = ml("Shadowrocket VPN off", "未开启小火箭 VPN");
+    }
+}
+
+- (void)statusCapsuleTapped {
+    if (self.bridgeState == WLOCBridgeStateActive && [self isSystemLocationDriftedFromActive:NULL]) {
+        [self launchPiPRefreshGuide];
+        return;
+    }
+    if (self.bridgeState == WLOCBridgeStateOffline &&
+        self.lastBridgeErrorIsVPNOff &&
+        WLOCStorage.shared.hasConnectedBridgeOnce) {
+        [self connectShadowrocketVPN];
+        return;
+    }
+    if ((self.trustdStatus == WLOCRuleStatusLocked ||
+         self.trustdStatus == WLOCRuleStatusUnlockedNeedReboot ||
+         self.trustdStatus == WLOCRuleStatusRestoredNeedReboot) && self.ruleDiagnosis) {
+        [self presentRuleDecisionAlert:self.ruleDiagnosis];
+        return;
+    }
+    [self openSetupSheet];
 }
 
 - (void)updateTopStatusCapsule {
     if (self.bridgeState == WLOCBridgeStateActive) {
-        self.statusDot.backgroundColor = UIColor.systemGreenColor;
-        self.statusLabel.text = ml("Active", "已生效");
+        if (self.realUserLocation) {
+            if ([self isSystemLocationDriftedFromActive:NULL]) {
+                self.statusDot.backgroundColor = UIColor.systemOrangeColor;
+                self.statusLabel.text = ml("Drifted · Refresh", "已漂移 · 点此刷新");
+            } else {
+                self.statusDot.backgroundColor = UIColor.systemGreenColor;
+                self.statusLabel.text = ml("Locked", "已锁定");
+            }
+        } else {
+            self.statusDot.backgroundColor = UIColor.systemGreenColor;
+            self.statusLabel.text = ml("Active", "已生效");
+        }
     } else if (self.bridgeState == WLOCBridgeStateReady) {
         self.statusDot.backgroundColor = UIColor.systemBlueColor;
         self.statusLabel.text = ml("Ready", "就绪");
@@ -1140,7 +973,11 @@ static BOOL wloc_contains_cjk(NSString *text) {
         self.statusLabel.text = ml("Reboot Needed", "待重启生效");
     } else if (self.bridgeState == WLOCBridgeStateOffline) {
         self.statusDot.backgroundColor = UIColor.systemOrangeColor;
-        self.statusLabel.text = ml("Offline", "未连接");
+        if (self.lastBridgeErrorIsVPNOff && WLOCStorage.shared.hasConnectedBridgeOnce) {
+            self.statusLabel.text = ml("VPN Off · Connect", "VPN 断开 · 点此连接");
+        } else {
+            self.statusLabel.text = ml("Offline", "未连接");
+        }
     } else {
         self.statusDot.backgroundColor = UIColor.systemGrayColor;
         self.statusLabel.text = ml("Checking", "检测中");
@@ -1150,48 +987,8 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
 - (void)setBridgeState:(WLOCBridgeState)state message:(nullable NSString *)message {
     self.bridgeState = state;
-    UIColor *dotColor = UIColor.systemGrayColor;
-    NSString *statusText = ml("Checking…", "检测中…");
-    UIColor *btnColor = UIColor.systemIndigoColor;
-    NSString *btnTitle = ml("Setup PiP", "小窗配置");
-    switch (state) {
-        case WLOCBridgeStateActive:
-            dotColor = UIColor.systemGreenColor;
-            statusText = ml("Active (spoofing)", "已生效");
-            btnColor = UIColor.systemGreenColor;
-            btnTitle = ml("PiP Refresh", "小窗刷新");
-            break;
-        case WLOCBridgeStateReady:
-            dotColor = UIColor.systemBlueColor;
-            statusText = ml("Connected (pass-through)", "已连通（透传）");
-            btnColor = UIColor.systemBlueColor;
-            btnTitle = ml("PiP Refresh", "小窗刷新");
-            break;
-        case WLOCBridgeStateOffline:
-            dotColor = UIColor.systemOrangeColor;
-            statusText = self.lastBridgeShortReason.length > 0
-                ? self.lastBridgeShortReason
-                : ml("Offline · VPN/MITM", "未连接");
-            if (self.lastBridgeErrorIsVPNOff && WLOCStorage.shared.hasConnectedBridgeOnce) {
-                btnColor = UIColor.systemTealColor;
-                btnTitle = ml("Connect VPN", "一键连 VPN");
-            }
-            break;
-        case WLOCBridgeStateChecking:
-        default:
-            break;
-    }
-    self.rocketDot.backgroundColor = dotColor;
-    self.rocketStatusLabel.text = statusText;
-    self.rocketStatusLabel.textColor = (state == WLOCBridgeStateOffline) ? UIColor.systemOrangeColor : UIColor.labelColor;
-    if (self.rocketPrimaryButton) {
-        UIButtonConfiguration *cfg = self.rocketPrimaryButton.configuration;
-        cfg.title = btnTitle;
-        cfg.baseBackgroundColor = btnColor;
-        cfg.baseForegroundColor = btnColor;
-        self.rocketPrimaryButton.configuration = cfg;
-    }
     [self updateTopStatusCapsule];
+    [self updateLocatePane];
     (void)message;
 }
 
@@ -1201,6 +998,11 @@ static BOOL wloc_contains_cjk(NSString *text) {
         return;
     }
     [self refreshActiveLocation];
+    CLAuthorizationStatus auth = self.locationManager.authorizationStatus;
+    if (auth == kCLAuthorizationStatusAuthorizedWhenInUse ||
+        auth == kCLAuthorizationStatusAuthorizedAlways) {
+        [self.locationManager requestLocation];
+    }
 }
 
 - (void)handleActiveChanged {
@@ -1251,18 +1053,30 @@ static BOOL wloc_contains_cjk(NSString *text) {
         fabs(active.latitude - self.selectedWGS.latitude) < 1e-4 &&
         fabs(active.longitude - self.selectedWGS.longitude) < 1e-4;
 
-    /* Eyebrow + distance from real location */
-    NSString *prefix = isSameAsActive
-        ? ml("Active Location", "已生效位置")
-        : ml("Selected Location", "当前选点");
-    if (self.realUserLocation && self.hasSelection) {
-        CLLocation *target = [[CLLocation alloc] initWithLatitude:self.selectedWGS.latitude longitude:self.selectedWGS.longitude];
-        CLLocationDistance km = [self.realUserLocation distanceFromLocation:target] / 1000.0;
-        self.eyebrowLabel.text = [NSString stringWithFormat:ml("%@ · %.1f km away", "%@ · 距真实 %.1f km"), prefix, km];
-        self.eyebrowLabel.textColor = (km > 15.0) ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor;
+    /* Eyebrow + real-time Lock/Drift status + distance from real location */
+    if (isSameAsActive && self.realUserLocation) {
+        double driftMeters = 0.0;
+        BOOL drifted = [self isSystemLocationDriftedFromActive:&driftMeters];
+        if (drifted) {
+            self.eyebrowLabel.text = [NSString stringWithFormat:ml("Drifted %.1f km · Tap Refresh", "已漂移 %.1f km · 点下方刷新"), driftMeters / 1000.0];
+            self.eyebrowLabel.textColor = UIColor.systemOrangeColor;
+        } else {
+            self.eyebrowLabel.text = ml("✓ Locked · System matches target", "✓ 已锁定 · 系统定位已同步");
+            self.eyebrowLabel.textColor = UIColor.systemGreenColor;
+        }
     } else {
-        self.eyebrowLabel.text = prefix;
-        self.eyebrowLabel.textColor = isSameAsActive ? UIColor.systemGreenColor : UIColor.secondaryLabelColor;
+        NSString *prefix = isSameAsActive
+            ? ml("Active Location", "已生效位置")
+            : ml("Selected Location", "当前选点");
+        if (self.realUserLocation && self.hasSelection) {
+            CLLocation *target = [[CLLocation alloc] initWithLatitude:self.selectedWGS.latitude longitude:self.selectedWGS.longitude];
+            CLLocationDistance km = [self.realUserLocation distanceFromLocation:target] / 1000.0;
+            self.eyebrowLabel.text = [NSString stringWithFormat:ml("%@ · %.1f km away", "%@ · 距真实 %.1f km"), prefix, km];
+            self.eyebrowLabel.textColor = (km > 15.0) ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor;
+        } else {
+            self.eyebrowLabel.text = prefix;
+            self.eyebrowLabel.textColor = isSameAsActive ? UIColor.systemGreenColor : UIColor.secondaryLabelColor;
+        }
     }
 
     self.placeTitleLabel.text = (self.selectedName.length > 0) ? self.selectedName : ml("Pinned Location", "已选位置");
@@ -1281,16 +1095,53 @@ static BOOL wloc_contains_cjk(NSString *text) {
     cCfg.title = self.hasSelection ? wloc_format_coord_display(self.selectedWGS.latitude, self.selectedWGS.longitude) : @"—";
     self.coordsPillButton.configuration = cCfg;
 
-    /* Primary action button */
-    UIButtonConfiguration *aCfg = self.primaryActionButton.configuration;
-    aCfg.title = (active && !isSameAsActive) ? ml("Update Location", "更新定位") : (isSameAsActive ? ml("Re-apply Location", "重新写入") : ml("Start Location", "开始定位"));
-    aCfg.baseBackgroundColor = isSameAsActive ? UIColor.systemGreenColor : UIColor.systemBlueColor;
-    aCfg.baseForegroundColor = isSameAsActive ? UIColor.systemGreenColor : UIColor.systemBlueColor;
-    self.primaryActionButton.configuration = aCfg;
-    self.primaryActionButton.layer.borderColor = [(isSameAsActive ? UIColor.systemGreenColor : UIColor.systemBlueColor) colorWithAlphaComponent:0.35].CGColor;
+    /* Unified primary action button (Connect VPN / Refresh / Update / Start) */
+    BOOL vpnOffRecovery = (self.bridgeState == WLOCBridgeStateOffline &&
+                           self.lastBridgeErrorIsVPNOff &&
+                           WLOCStorage.shared.hasConnectedBridgeOnce);
+    NSString *btnTitle = ml("Start Location", "开始定位");
+    NSString *btnSymbol = @"scope";
+    UIColor *btnColor = UIColor.systemBlueColor;
+    if (vpnOffRecovery) {
+        btnTitle = ml("Connect Shadowrocket", "一键连接小火箭");
+        btnSymbol = @"bolt.fill";
+        btnColor = UIColor.systemTealColor;
+    } else if (active && isSameAsActive) {
+        btnTitle = ml("Refresh Location", "刷新定位");
+        btnSymbol = @"arrow.clockwise";
+        btnColor = [self isSystemLocationDriftedFromActive:NULL] ? UIColor.systemOrangeColor : UIColor.systemGreenColor;
+    } else if (active && !isSameAsActive) {
+        btnTitle = ml("Update Location", "更新定位");
+        btnSymbol = @"scope";
+        btnColor = UIColor.systemBlueColor;
+    }
 
-    /* Secondary row visible when active */
-    self.activeSecondaryRow.hidden = (active == nil);
+    UIButtonConfiguration *aCfg = self.primaryActionButton.configuration;
+    aCfg.title = btnTitle;
+    aCfg.image = [UIImage systemImageNamed:btnSymbol withConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold]];
+    aCfg.baseBackgroundColor = btnColor;
+    aCfg.baseForegroundColor = btnColor;
+    aCfg.showsActivityIndicator = self.primaryBusy;
+    self.primaryActionButton.configuration = aCfg;
+    self.primaryActionButton.enabled = !self.primaryBusy;
+    self.primaryActionButton.layer.borderColor = [btnColor colorWithAlphaComponent:0.35].CGColor;
+
+    /* Single secondary button (Stop & Restore) visible when active */
+    UIButtonConfiguration *sCfg = self.stopButton.configuration;
+    sCfg.showsActivityIndicator = self.stopBusy;
+    self.stopButton.configuration = sCfg;
+    self.stopButton.enabled = !self.stopBusy;
+    self.stopButton.hidden = (active == nil);
+}
+
+- (void)setPrimaryButtonBusy:(BOOL)busy {
+    self.primaryBusy = busy;
+    [self updateLocatePane];
+}
+
+- (void)setStopButtonBusy:(BOOL)busy {
+    self.stopBusy = busy;
+    [self updateLocatePane];
 }
 
 - (void)updateFavoriteItems {
@@ -1381,6 +1232,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     CGPoint pt = [gesture locationInView:self.mapView];
     CLLocationCoordinate2D tapCoord = [self.mapView convertPoint:pt toCoordinateFromView:self.mapView];
     CLLocationCoordinate2D wgs = [self wgsCoordinateFromMapTap:tapCoord];
+    self.userDidManuallySelect = YES;
     [self placePinAtDisplay:tapCoord wgs:wgs name:ml("Pinned Location", "已选位置") address:ml("Resolving address…", "正在解析地址…") recenter:NO reverseGeo:YES];
 }
 
@@ -1498,16 +1350,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         BOOL wasAwaitingReturn = s.awaitingRocketSetupReturn;
         s.awaitingRocketSetupReturn = NO;
         if (err) {
-            BOOL isTLS = ([err containsString:@"TLS"] || [err containsString:@"证书"]);
-            BOOL isMITM = ([err containsString:@"HTTP"] || [err containsString:@"MITM"] || [err containsString:@"拦截"]);
-            s.lastBridgeErrorIsVPNOff = (!isTLS && !isMITM);
-            if (isTLS) {
-                s.lastBridgeShortReason = ml("TLS rejected · CA/rule", "证书被拒 · 查规则/CA");
-            } else if (isMITM) {
-                s.lastBridgeShortReason = ml("Module/MITM off", "未启用模块/MITM");
-            } else {
-                s.lastBridgeShortReason = ml("Shadowrocket VPN off", "未开启小火箭 VPN");
-            }
+            [s classifyBridgeError:err];
             [s setBridgeState:WLOCBridgeStateOffline message:err];
             if (wasAwaitingReturn) {
                 [s showToast:ml("Bridge still offline — check VPN & MITM", "尚未连上小火箭，请确认已开启 VPN 和 MITM")];
@@ -1524,6 +1367,20 @@ static BOOL wloc_contains_cjk(NSString *text) {
         if (hasSaved && active) {
             NSString *msg = [NSString stringWithFormat:ml("Active: %.6f, %.6f", "已生效：%.6f, %.6f"), active.latitude, active.longitude];
             [s setBridgeState:WLOCBridgeStateActive message:msg];
+            if (!s.didAutoFocusInitialLocation && !s.userDidManuallySelect) {
+                s.didAutoFocusInitialLocation = YES;
+                NSString *matchedName = ml("Active Location", "已生效位置");
+                NSArray<WLOCFavorite *> *allSaved = [WLOCStorage.shared.favorites arrayByAddingObjectsFromArray:WLOCStorage.shared.recents];
+                for (WLOCFavorite *item in allSaved) {
+                    if (fabs(item.latitude - active.latitude) < 1e-4 && fabs(item.longitude - active.longitude) < 1e-4) {
+                        if (item.name.length > 0) matchedName = item.name;
+                        break;
+                    }
+                }
+                [s selectCoordinate:CLLocationCoordinate2DMake(active.latitude, active.longitude)
+                               name:matchedName
+                            address:nil];
+            }
         } else {
             [s setBridgeState:WLOCBridgeStateReady message:ml("Bridge OK · Pass-through (real GPS)", "桥接正常 · 透传真实定位")];
         }
@@ -1539,13 +1396,52 @@ static BOOL wloc_contains_cjk(NSString *text) {
     }];
 }
 
+- (void)primaryActionTapped {
+    if (self.bridgeState == WLOCBridgeStateOffline &&
+        self.lastBridgeErrorIsVPNOff &&
+        WLOCStorage.shared.hasConnectedBridgeOnce) {
+        [self connectShadowrocketVPN];
+        return;
+    }
+    [self saveLocation];
+}
+
+- (void)presentBridgeErrorAlertWithTitle:(NSString *)title
+                                 message:(NSString *)message
+                        allowPiPFallback:(BOOL)allowPiP {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    if (self.lastBridgeErrorIsVPNOff && WLOCStorage.shared.hasConnectedBridgeOnce) {
+        [alert addAction:[UIAlertAction actionWithTitle:ml("Connect Shadowrocket", "一键连接小火箭")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s connectShadowrocketVPN];
+        }]];
+    }
+    if (allowPiP) {
+        [alert addAction:[UIAlertAction actionWithTitle:ml("Refresh PiP Only", "仅弹小窗刷新")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s launchPiPRefreshGuide];
+        }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:ml("OK", "知道了") style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)saveLocation {
     [self.view endEditing:YES];
     if (!self.hasSelection) {
         [self showToast:ml("Tap map first", "请先在地图上选点")];
         return;
     }
-    self.primaryActionButton.enabled = NO;
+    [self setPrimaryButtonBusy:YES];
     NSInteger acc = WLOCStorage.shared.lastAccuracy;
     NSInteger rad = WLOCStorage.shared.lastRandomRadius;
     __weak typeof(self) weakSelf = self;
@@ -1556,8 +1452,10 @@ static BOOL wloc_contains_cjk(NSString *text) {
                                 completion:^(BOOL success, NSString *err) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        s.primaryActionButton.enabled = YES;
+        [s setPrimaryButtonBusy:NO];
         if (success) {
+            s.lastBridgeErrorIsVPNOff = NO;
+            s.lastBridgeShortReason = nil;
             [WLOCStorage.shared addRecentWithName:s.selectedName
                                          latitude:s.selectedWGS.latitude
                                         longitude:s.selectedWGS.longitude
@@ -1569,50 +1467,52 @@ static BOOL wloc_contains_cjk(NSString *text) {
             [s setBridgeState:WLOCBridgeStateActive message:msg];
             [s syncWidgetSnapshot];
             if (WLOCStorage.shared.autoShowPiPOnApply) {
+                s.verifyLocationAfterReturn = YES;
                 [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeApply
                                                     targetName:s.selectedName
                                           openLocationSettings:YES];
             } else {
-                [s showToast:ml("Saved · Tap PiP Refresh for floating guide", "已写入小火箭 · 可点「小窗刷新」弹出指引")];
+                [s showToast:ml("Saved · Toggle Location Services to apply", "已写入小火箭 · 请开关一次定位服务生效")];
             }
         } else {
+            [s classifyBridgeError:err ?: @""];
             [s setBridgeState:WLOCBridgeStateOffline message:err];
-            [s showAlert:ml("Save Failed", "写入失败") message:err ?: @""];
+            [s presentBridgeErrorAlertWithTitle:ml("Save Failed", "写入失败")
+                                        message:err ?: @""
+                               allowPiPFallback:(WLOCBridgeClient.shared.lastActive != nil)];
         }
     }];
 }
 
 - (void)clearLocation {
     [self.view endEditing:YES];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:ml("Stop & Restore Real GPS?", "停止并恢复真实定位？")
-                                                                   message:ml("Clears saved coordinate so Shadowrocket passes through real GPS.",
-                                                                              "清除已保存坐标，让小火箭进入透传模式恢复真实定位。")
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
+    [self setStopButtonBusy:YES];
     __weak typeof(self) weakSelf = self;
-    [alert addAction:[UIAlertAction actionWithTitle:ml("Restore", "恢复真实") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        (void)action;
+    [WLOCBridgeClient.shared clearLocationWithCompletion:^(BOOL success, NSString *err) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
-        s.stopButton.enabled = NO;
-        [WLOCBridgeClient.shared clearLocationWithCompletion:^(BOOL success, NSString *err) {
-            s.stopButton.enabled = YES;
-            if (success) {
-                [s setBridgeState:WLOCBridgeStateReady message:ml("Bridge OK · Pass-through (real GPS)", "桥接正常 · 透传真实定位")];
-                [s syncWidgetSnapshot];
-                if (WLOCStorage.shared.autoShowPiPOnApply) {
-                    [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeRestore
-                                                        targetName:nil
-                                              openLocationSettings:YES];
-                } else {
-                    [s showToast:ml("Restored pass-through mode", "已恢复透传真实定位")];
-                }
+        [s setStopButtonBusy:NO];
+        if (success) {
+            s.lastBridgeErrorIsVPNOff = NO;
+            s.lastBridgeShortReason = nil;
+            [s setBridgeState:WLOCBridgeStateReady message:ml("Bridge OK · Pass-through (real GPS)", "桥接正常 · 透传真实定位")];
+            [s syncWidgetSnapshot];
+            if (WLOCStorage.shared.autoShowPiPOnApply) {
+                s.verifyLocationAfterReturn = YES;
+                [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeRestore
+                                                    targetName:nil
+                                          openLocationSettings:YES];
             } else {
-                [s showAlert:ml("Restore Failed", "恢复失败") message:err ?: @""];
+                [s showToast:ml("Restored pass-through mode", "已恢复透传真实定位")];
             }
-        }];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+        } else {
+            [s classifyBridgeError:err ?: @""];
+            [s setBridgeState:WLOCBridgeStateOffline message:err];
+            [s presentBridgeErrorAlertWithTitle:ml("Restore Failed", "恢复失败")
+                                        message:err ?: @""
+                               allowPiPFallback:NO];
+        }
+    }];
 }
 
 - (void)toggleFavorite {
@@ -1712,11 +1612,6 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [self presentViewController:nav animated:YES completion:nil];
 }
 
-- (void)recheckAllStatus {
-    [self checkTrustdRuleStatusPresentingDecision:NO];
-    [self refreshActiveLocation];
-}
-
 - (void)checkTrustdRuleStatusPresentingDecision:(BOOL)presentDecision {
     [self applyTrustdCheckingState];
     __weak typeof(self) weakSelf = self;
@@ -1736,7 +1631,6 @@ static BOOL wloc_contains_cjk(NSString *text) {
 }
 
 - (void)runApplyRuleWithDecision {
-    self.trustdActionButton.enabled = NO;
     [self applyTrustdCheckingState];
     __weak typeof(self) weakSelf = self;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1746,7 +1640,6 @@ static BOOL wloc_contains_cjk(NSString *text) {
         dispatch_async(dispatch_get_main_queue(), ^{
             __strong typeof(weakSelf) s = weakSelf;
             if (!s) return;
-            s.trustdActionButton.enabled = YES;
             [s applyRuleDiagnosis:diag];
             [s presentRuleDecisionAlert:diag];
         });
@@ -1849,39 +1742,15 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
-- (void)trustdBarAction {
-    if (self.trustdStatus == WLOCRuleStatusLocked && self.ruleDiagnosis) {
-        [self presentRuleDecisionAlert:self.ruleDiagnosis];
-        return;
-    }
-
-    if ((self.trustdStatus == WLOCRuleStatusUnlockedNeedReboot ||
-         self.trustdStatus == WLOCRuleStatusRestoredNeedReboot) && self.ruleDiagnosis) {
-        [self presentPowerPromptWithTitle:self.ruleDiagnosis.summaryTitle
-                                  message:self.ruleDiagnosis.summaryDetail];
-        return;
-    }
-
-    [self checkTrustdRuleStatusPresentingDecision:YES];
-}
-
-- (void)rocketPrimaryAction {
-    if (self.bridgeState == WLOCBridgeStateReady || self.bridgeState == WLOCBridgeStateActive) {
-        [self launchPiPRefreshGuide];
-    } else if (self.bridgeState == WLOCBridgeStateOffline &&
-               self.lastBridgeErrorIsVPNOff &&
-               WLOCStorage.shared.hasConnectedBridgeOnce) {
-        self.awaitingRocketSetupReturn = YES;
-        [self showToast:ml("Connecting Shadowrocket VPN…", "正在拉起小火箭连接 VPN…")];
-        NSURL *connectURL = [NSURL URLWithString:@"shadowrocket://connect"];
-        NSURL *fallbackURL = [NSURL URLWithString:@"shadowrocket://"];
-        if ([UIApplication.sharedApplication canOpenURL:connectURL]) {
-            [UIApplication.sharedApplication openURL:connectURL options:@{} completionHandler:nil];
-        } else if ([UIApplication.sharedApplication canOpenURL:fallbackURL]) {
-            [UIApplication.sharedApplication openURL:fallbackURL options:@{} completionHandler:nil];
-        } else {
-            [self launchRocketSetupPiP];
-        }
+- (void)connectShadowrocketVPN {
+    self.awaitingRocketSetupReturn = YES;
+    [self showToast:ml("Connecting Shadowrocket VPN…", "正在拉起小火箭连接 VPN…")];
+    NSURL *connectURL = [NSURL URLWithString:@"shadowrocket://connect"];
+    NSURL *fallbackURL = [NSURL URLWithString:@"shadowrocket://"];
+    if ([UIApplication.sharedApplication canOpenURL:connectURL]) {
+        [UIApplication.sharedApplication openURL:connectURL options:@{} completionHandler:nil];
+    } else if ([UIApplication.sharedApplication canOpenURL:fallbackURL]) {
+        [UIApplication.sharedApplication openURL:fallbackURL options:@{} completionHandler:nil];
     } else {
         [self launchRocketSetupPiP];
     }
@@ -1895,6 +1764,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
 }
 
 - (void)launchPiPRefreshGuide {
+    self.verifyLocationAfterReturn = YES;
     WLOCPiPGuideMode mode = WLOCBridgeClient.shared.lastActive ? WLOCPiPGuideModeApply : WLOCPiPGuideModeRestore;
     [WLOCPiPGuideManager.shared startGuideWithMode:mode
                                         targetName:self.selectedName
@@ -1959,6 +1829,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
             [self showToast:ml("Invalid coordinates", "坐标超出有效范围")];
             return;
         }
+        self.userDidManuallySelect = YES;
         [self selectCoordinate:CLLocationCoordinate2DMake(lat, lon) name:ml("Manual Coordinate", "手动坐标") address:nil];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
@@ -2043,6 +1914,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         __strong typeof(weakSelf) s = weakSelf;
         if (!s) return;
         if (parsed) {
+            s.userDidManuallySelect = YES;
             [s selectCoordinate:CLLocationCoordinate2DMake(parsed.latitude, parsed.longitude)
                            name:(parsed.name.length > 0 ? parsed.name : ml("Parsed Location", "解析位置"))
                         address:nil];
@@ -2202,6 +2074,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
 - (void)applySearchResult:(WLOCSearchResult *)res {
     self.searchDropdownContainer.hidden = YES;
+    self.userDidManuallySelect = YES;
     CLLocationCoordinate2D wgs = CLLocationCoordinate2DMake(res.latitude, res.longitude);
     if (!res.isPureWGS84 && WLOCStorage.shared.autoConvertChinaMapTap) {
         double wLat = 0.0, wLon = 0.0;
@@ -2231,6 +2104,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         return;
     }
     self.pendingLocate = YES;
+    self.userDidManuallySelect = YES;
     [self.locationManager requestLocation];
 }
 
@@ -2249,9 +2123,28 @@ static BOOL wloc_contains_cjk(NSString *text) {
     self.realUserLocation = loc;
     if (self.pendingLocate) {
         self.pendingLocate = NO;
+        self.didAutoFocusInitialLocation = YES;
         [self selectCoordinate:loc.coordinate name:ml("Current Location", "当前位置") address:nil];
-    } else {
-        [self updateLocatePane];
+    } else if (!self.didAutoFocusInitialLocation &&
+               !self.userDidManuallySelect &&
+               self.bridgeState == WLOCBridgeStateReady &&
+               !WLOCBridgeClient.shared.lastActive) {
+        self.didAutoFocusInitialLocation = YES;
+        [self selectCoordinate:loc.coordinate name:ml("Current Location", "当前位置") address:nil];
+    }
+    [self updateLocatePane];
+    [self updateTopStatusCapsule];
+    if (self.verifyLocationAfterReturn) {
+        self.verifyLocationAfterReturn = NO;
+        if (WLOCBridgeClient.shared.lastActive) {
+            if ([self isSystemLocationDriftedFromActive:NULL]) {
+                [self showToast:ml("Still real GPS — indoor Wi-Fi works best, try Refresh", "仍为真实定位（室外 GPS 易覆盖，建议室内重试刷新）")];
+            } else {
+                [self showToast:ml("✓ Location locked at target!", "✓ 定位已锁定到目标位置")];
+            }
+        } else {
+            [self showToast:ml("✓ Real GPS restored", "✓ 已恢复真实定位")];
+        }
     }
     if (!WLOCBridgeClient.shared.lastActive) {
         [self syncWidgetSnapshot];
@@ -2442,6 +2335,7 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
     NSArray<WLOCFavorite *> *source = isRecent ? self.recentItems : self.favoriteItems;
     if ((NSUInteger)indexPath.row >= source.count) return;
     WLOCFavorite *fav = source[(NSUInteger)indexPath.row];
+    self.userDidManuallySelect = YES;
     [self selectCoordinate:CLLocationCoordinate2DMake(fav.latitude, fav.longitude) name:fav.name address:nil];
     self.modeSegment.selectedSegmentIndex = 0;
     [self modeSegmentChanged];

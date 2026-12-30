@@ -16,6 +16,21 @@ static NSString *ml(const char *en, const char *zh) {
     return [NSString stringWithUTF8String:wloc_text(en, zh)];
 }
 
+static void wloc_impact_light(void) {
+    UIImpactFeedbackGenerator *g = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [g impactOccurred];
+}
+
+static void wloc_notify_success(void) {
+    UINotificationFeedbackGenerator *g = [UINotificationFeedbackGenerator new];
+    [g notificationOccurred:UINotificationFeedbackTypeSuccess];
+}
+
+static void wloc_notify_warning(void) {
+    UINotificationFeedbackGenerator *g = [UINotificationFeedbackGenerator new];
+    [g notificationOccurred:UINotificationFeedbackTypeWarning];
+}
+
 static UIView *wloc_glass_container(CGFloat cornerRadius,
                                     UIBlurEffectStyle style,
                                     UIVisualEffectView * __autoreleasing *outBlur) {
@@ -154,6 +169,8 @@ static BOOL wloc_contains_cjk(NSString *text) {
 @property(nonatomic) BOOL primaryBusy;
 @property(nonatomic) BOOL stopBusy;
 @property(nonatomic) BOOL verifyLocationAfterReturn;
+@property(nonatomic) NSInteger verifyRetryCount;
+@property(nonatomic) NSInteger verifyRetryToken;
 @property(nonatomic) BOOL didAutoFocusInitialLocation;
 @property(nonatomic) BOOL userDidManuallySelect;
 
@@ -786,6 +803,10 @@ static BOOL wloc_contains_cjk(NSString *text) {
     self.favoritesTable.separatorInset = UIEdgeInsetsMake(0, 8, 0, 8);
     [self.favoritesTable.heightAnchor constraintEqualToConstant:192].active = YES;
 
+    UILongPressGestureRecognizer *longPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleFavoritesLongPress:)];
+    longPress.minimumPressDuration = 0.5;
+    [self.favoritesTable addGestureRecognizer:longPress];
+
     UIStackView *pane = [[UIStackView alloc] initWithArrangedSubviews:@[head, self.favoritesTable]];
     pane.axis = UILayoutConstraintAxisVertical;
     pane.spacing = 6;
@@ -1233,6 +1254,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     CLLocationCoordinate2D tapCoord = [self.mapView convertPoint:pt toCoordinateFromView:self.mapView];
     CLLocationCoordinate2D wgs = [self wgsCoordinateFromMapTap:tapCoord];
     self.userDidManuallySelect = YES;
+    wloc_impact_light();
     [self placePinAtDisplay:tapCoord wgs:wgs name:ml("Pinned Location", "已选位置") address:ml("Resolving address…", "正在解析地址…") recenter:NO reverseGeo:YES];
 }
 
@@ -1252,6 +1274,29 @@ static BOOL wloc_contains_cjk(NSString *text) {
     view.image = wloc_marker_image(isActivePin);
     view.centerOffset = CGPointZero;
     return view;
+}
+
+- (void)mapView:(MKMapView *)mapView didSelectAnnotationView:(MKAnnotationView *)view {
+    WLOCActiveLocation *active = WLOCBridgeClient.shared.lastActive;
+    if (view.annotation == self.activePinAnnotation && active) {
+        [mapView deselectAnnotation:view.annotation animated:NO];
+        wloc_impact_light();
+        NSString *matchedName = ml("Active Location", "已生效位置");
+        NSArray<WLOCFavorite *> *allSaved = [WLOCStorage.shared.favorites arrayByAddingObjectsFromArray:WLOCStorage.shared.recents];
+        for (WLOCFavorite *item in allSaved) {
+            if (fabs(item.latitude - active.latitude) < 1e-4 && fabs(item.longitude - active.longitude) < 1e-4) {
+                if (item.name.length > 0) matchedName = item.name;
+                break;
+            }
+        }
+        self.userDidManuallySelect = YES;
+        [self selectCoordinate:CLLocationCoordinate2DMake(active.latitude, active.longitude)
+                          name:matchedName
+                       address:nil];
+        self.modeSegment.selectedSegmentIndex = 0;
+        [self modeSegmentChanged];
+        [self showToast:ml("Focused active location", "已切回当前生效位置")];
+    }
 }
 
 - (MKOverlayRenderer *)mapView:(MKMapView *)mapView rendererForOverlay:(id<MKOverlay>)overlay {
@@ -1283,7 +1328,12 @@ static BOOL wloc_contains_cjk(NSString *text) {
                 }
             }
         }
+        BOOL isDrifted = [self isSystemLocationDriftedFromActive:NULL];
+        if (isDrifted && !address.length) {
+            address = ml("Drifted to real GPS · Tap to refresh", "已漂移回真实定位 · 点击刷新");
+        }
         [WLOCWidgetSync updateWithSpoofing:YES
+                                   drifted:isDrifted
                                      title:title
                                    address:address
                               displayCoord:display
@@ -1295,6 +1345,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         CLLocationCoordinate2D realWGS = self.realUserLocation.coordinate;
         CLLocationCoordinate2D display = [self displayCoordinateForWGS:realWGS];
         [WLOCWidgetSync updateWithSpoofing:NO
+                                   drifted:NO
                                      title:(self.lastWidgetRealTitle ?: ml("Real GPS", "真实位置"))
                                    address:(self.lastWidgetRealAddress ?: ml("Pass-through · Real GPS", "透传模式 · 真实定位"))
                               displayCoord:display
@@ -1323,6 +1374,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
                     if (!WLOCBridgeClient.shared.lastActive && s.realUserLocation) {
                         CLLocationCoordinate2D rw = s.realUserLocation.coordinate;
                         [WLOCWidgetSync updateWithSpoofing:NO
+                                                   drifted:NO
                                                      title:title
                                                    address:s.lastWidgetRealAddress
                                               displayCoord:[s displayCoordinateForWGS:rw]
@@ -1335,6 +1387,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     }
 
     [WLOCWidgetSync updateWithSpoofing:NO
+                               drifted:NO
                                  title:ml("Real GPS", "真实位置")
                                address:ml("Pass-through · Open wloc to refresh", "透传模式 · 打开 wloc 刷新")
                           displayCoord:kCLLocationCoordinate2DInvalid
@@ -1466,8 +1519,11 @@ static BOOL wloc_contains_cjk(NSString *text) {
                              s.selectedWGS.latitude, s.selectedWGS.longitude];
             [s setBridgeState:WLOCBridgeStateActive message:msg];
             [s syncWidgetSnapshot];
+            wloc_notify_success();
             if (WLOCStorage.shared.autoShowPiPOnApply) {
                 s.verifyLocationAfterReturn = YES;
+                s.verifyRetryCount = 0;
+                s.verifyRetryToken++;
                 [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeApply
                                                     targetName:s.selectedName
                                           openLocationSettings:YES];
@@ -1475,6 +1531,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
                 [s showToast:ml("Saved · Toggle Location Services to apply", "已写入小火箭 · 请开关一次定位服务生效")];
             }
         } else {
+            wloc_notify_warning();
             [s classifyBridgeError:err ?: @""];
             [s setBridgeState:WLOCBridgeStateOffline message:err];
             [s presentBridgeErrorAlertWithTitle:ml("Save Failed", "写入失败")
@@ -1497,8 +1554,11 @@ static BOOL wloc_contains_cjk(NSString *text) {
             s.lastBridgeShortReason = nil;
             [s setBridgeState:WLOCBridgeStateReady message:ml("Bridge OK · Pass-through (real GPS)", "桥接正常 · 透传真实定位")];
             [s syncWidgetSnapshot];
+            wloc_notify_success();
             if (WLOCStorage.shared.autoShowPiPOnApply) {
                 s.verifyLocationAfterReturn = YES;
+                s.verifyRetryCount = 0;
+                s.verifyRetryToken++;
                 [WLOCPiPGuideManager.shared startGuideWithMode:WLOCPiPGuideModeRestore
                                                     targetName:nil
                                           openLocationSettings:YES];
@@ -1506,6 +1566,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
                 [s showToast:ml("Restored pass-through mode", "已恢复透传真实定位")];
             }
         } else {
+            wloc_notify_warning();
             [s classifyBridgeError:err ?: @""];
             [s setBridgeState:WLOCBridgeStateOffline message:err];
             [s presentBridgeErrorAlertWithTitle:ml("Restore Failed", "恢复失败")
@@ -1765,10 +1826,56 @@ static BOOL wloc_contains_cjk(NSString *text) {
 
 - (void)launchPiPRefreshGuide {
     self.verifyLocationAfterReturn = YES;
+    self.verifyRetryCount = 0;
+    self.verifyRetryToken++;
     WLOCPiPGuideMode mode = WLOCBridgeClient.shared.lastActive ? WLOCPiPGuideModeApply : WLOCPiPGuideModeRestore;
     [WLOCPiPGuideManager.shared startGuideWithMode:mode
                                         targetName:self.selectedName
                               openLocationSettings:YES];
+}
+
+- (void)handleFavoritesLongPress:(UILongPressGestureRecognizer *)gesture {
+    if (gesture.state != UIGestureRecognizerStateBegan) return;
+    CGPoint pt = [gesture locationInView:self.favoritesTable];
+    NSIndexPath *indexPath = [self.favoritesTable indexPathForRowAtPoint:pt];
+    if (!indexPath || indexPath.section != 0 || self.favoriteItems.count == 0) return;
+    NSUInteger row = (NSUInteger)indexPath.row;
+    if (row >= self.favoriteItems.count) return;
+    WLOCFavorite *fav = self.favoriteItems[row];
+    wloc_impact_light();
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:ml("Rename Favorite", "重命名收藏")
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = ml("Name (max 30 chars)", "备注名称（最多 30 字）");
+        tf.text = fav.name;
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:ml("Save", "保存") style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (!s) return;
+        NSString *newName = alert.textFields.firstObject.text ?: @"";
+        NSString *trimmed = [newName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (trimmed.length == 0) return;
+        if (trimmed.length > 30) trimmed = [trimmed substringToIndex:30];
+        [WLOCStorage.shared renameFavoriteAtIndex:row toName:trimmed];
+        if (s.hasSelection &&
+            fabs(s.selectedWGS.latitude - fav.latitude) < 1e-4 &&
+            fabs(s.selectedWGS.longitude - fav.longitude) < 1e-4) {
+            s.selectedName = trimmed;
+            if (s.pinAnnotation) s.pinAnnotation.title = trimmed;
+        }
+        [s updateFavoriteItems];
+        [s updateLocatePane];
+        [s syncWidgetSnapshot];
+        wloc_notify_success();
+        [s showToast:ml("Renamed", "已重命名")];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)openLocationSettings {
@@ -2134,20 +2241,35 @@ static BOOL wloc_contains_cjk(NSString *text) {
     }
     [self updateLocatePane];
     [self updateTopStatusCapsule];
+    [self syncWidgetSnapshot];
     if (self.verifyLocationAfterReturn) {
-        self.verifyLocationAfterReturn = NO;
         if (WLOCBridgeClient.shared.lastActive) {
             if ([self isSystemLocationDriftedFromActive:NULL]) {
-                [self showToast:ml("Still real GPS — indoor Wi-Fi works best, try Refresh", "仍为真实定位（室外 GPS 易覆盖，建议室内重试刷新）")];
+                if (self.verifyRetryCount == 0) {
+                    self.verifyRetryCount = 1;
+                    NSInteger token = ++self.verifyRetryToken;
+                    [self showToast:ml("Verifying new location…", "正在等待系统定位刷新…")];
+                    __weak typeof(self) weakSelf = self;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                        __strong typeof(weakSelf) s = weakSelf;
+                        if (!s || !s.verifyLocationAfterReturn || s.verifyRetryToken != token) return;
+                        [s.locationManager requestLocation];
+                    });
+                } else {
+                    self.verifyLocationAfterReturn = NO;
+                    wloc_notify_warning();
+                    [self showToast:ml("Still real GPS — indoor Wi-Fi works best, try Refresh", "仍为真实定位（室外 GPS 易覆盖，建议室内重试刷新）")];
+                }
             } else {
+                self.verifyLocationAfterReturn = NO;
+                wloc_notify_success();
                 [self showToast:ml("✓ Location locked at target!", "✓ 定位已锁定到目标位置")];
             }
         } else {
+            self.verifyLocationAfterReturn = NO;
+            wloc_notify_success();
             [self showToast:ml("✓ Real GPS restored", "✓ 已恢复真实定位")];
         }
-    }
-    if (!WLOCBridgeClient.shared.lastActive) {
-        [self syncWidgetSnapshot];
     }
 }
 
@@ -2155,6 +2277,9 @@ static BOOL wloc_contains_cjk(NSString *text) {
     (void)manager;
     (void)error;
     self.pendingLocate = NO;
+    if (self.verifyLocationAfterReturn && self.verifyRetryCount > 0) {
+        self.verifyLocationAfterReturn = NO;
+    }
 }
 
 #pragma mark - UITableViewDataSource / Delegate (Search Dropdown + Favorites Pane)
@@ -2265,6 +2390,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
             completionHandler(NO);
             return;
         }
+        wloc_impact_light();
         if (isRecent) {
             [WLOCStorage.shared favoriteRecentAtIndex:rowIndex];
             [s updateFavoriteItems];

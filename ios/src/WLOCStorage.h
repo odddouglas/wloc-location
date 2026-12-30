@@ -33,6 +33,7 @@ NS_ASSUME_NONNULL_BEGIN
                   longitude:(double)longitude
                    accuracy:(NSInteger)accuracy
                randomRadius:(NSInteger)randomRadius;
+- (void)renameFavoriteAtIndex:(NSUInteger)index toName:(NSString *)name;
 - (void)unfavoriteAtIndex:(NSUInteger)index;
 - (void)deleteFavoriteAtIndex:(NSUInteger)index;
 - (void)clearFavorites;

@@ -245,6 +245,16 @@ static int64_t wloc_device_boot_time_sec(void) {
     [self removeRecentAtLatitude:latitude longitude:longitude];
 }
 
+- (void)renameFavoriteAtIndex:(NSUInteger)index toName:(NSString *)name {
+    NSMutableArray<WLOCFavorite *> *list = [self.favorites mutableCopy];
+    if (index >= list.count) return;
+    NSString *trimmed = [name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return;
+    if (trimmed.length > 30) trimmed = [trimmed substringToIndex:30];
+    list[index].name = trimmed;
+    [self saveFavoritesList:list];
+}
+
 - (void)unfavoriteAtIndex:(NSUInteger)index {
     NSMutableArray<WLOCFavorite *> *list = [self.favorites mutableCopy];
     if (index >= list.count) return;

@@ -18,6 +18,8 @@ static NSString *sl(const char *en, const char *zh) {
 @property(nonatomic, strong) UILabel *verdictDetailLabel;
 @property(nonatomic, strong) UIButton *verdictActionButton;
 @property(nonatomic, strong, nullable) WLOCRuleDiagnosis *lastDiagnosis;
+@property(nonatomic, strong) UIButton *toggleLogButton;
+@property(nonatomic) BOOL logExpanded;
 @property(nonatomic, strong) UITextView *logView;
 @property(nonatomic, strong) UILabel *bridgeStatusLabel;
 @property(nonatomic) BOOL pendingFinalRuleRestore;
@@ -155,16 +157,25 @@ static NSString *sl(const char *en, const char *zh) {
 
     self.ruleButtons = @[checkBtn, moreBtn, self.verdictActionButton];
 
+    self.toggleLogButton = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.toggleLogButton.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    self.toggleLogButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.toggleLogButton.tintColor = UIColor.secondaryLabelColor;
+    [self.toggleLogButton setTitle:sl("Show Raw Log ▾", "展开原始日志 ▾") forState:UIControlStateNormal];
+    [self.toggleLogButton addTarget:self action:@selector(toggleRawLog) forControlEvents:UIControlEventTouchUpInside];
+
     self.logView = [UITextView new];
     self.logView.editable = NO;
     self.logView.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
     self.logView.backgroundColor = UIColor.tertiarySystemGroupedBackgroundColor;
     self.logView.layer.cornerRadius = 10;
     self.logView.text = sl("Checking rule status (read-only)…", "正在只读检查规则状态…");
+    self.logView.hidden = YES;
+    self.logExpanded = NO;
     [self.logView.heightAnchor constraintEqualToConstant:165].active = YES;
 
     UIView *trustdCard = [self makeCard:sl("1. trustd Pinning Rule (v131 / TrollStore)", "1. trustd 证书锁定规则（v131 / 巨魔）")
-                                  views:@[self.verdictBox, secondaryRuleRow, self.logView]];
+                                  views:@[self.verdictBox, secondaryRuleRow, self.toggleLogButton, self.logView]];
 
     /* 2. Shadowrocket pairing card (streamlined: 1 hero guided flow + 2 utilities) */
     self.bridgeStatusLabel = [UILabel new];
@@ -251,6 +262,25 @@ static NSString *sl(const char *en, const char *zh) {
     [self presentViewController:alert animated:YES completion:nil];
 }
 
+- (void)setLogExpanded:(BOOL)expanded animated:(BOOL)animated {
+    self.logExpanded = expanded;
+    NSString *title = expanded ? sl("Hide Raw Log ▴", "收起原始日志 ▴") : sl("Show Raw Log ▾", "展开原始日志 ▾");
+    [self.toggleLogButton setTitle:title forState:UIControlStateNormal];
+    dispatch_block_t apply = ^{
+        self.logView.hidden = !expanded;
+        [self.view layoutIfNeeded];
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.22 animations:apply];
+    } else {
+        apply();
+    }
+}
+
+- (void)toggleRawLog {
+    [self setLogExpanded:!self.logExpanded animated:YES];
+}
+
 - (void)applyVerdictUI:(WLOCRuleDiagnosis *)diag {
     UIColor *accent = UIColor.systemGrayColor;
     switch (diag.status) {
@@ -282,6 +312,9 @@ static NSString *sl(const char *en, const char *zh) {
     cfg.baseForegroundColor = accent;
     self.verdictActionButton.configuration = cfg;
     self.verdictActionButton.enabled = (diag.status != WLOCRuleStatusChecking);
+    if (diag.status == WLOCRuleStatusError) {
+        [self setLogExpanded:YES animated:NO];
+    }
 }
 
 - (void)presentDecisionForDiagnosis:(WLOCRuleDiagnosis *)diag {
@@ -299,7 +332,11 @@ static NSString *sl(const char *en, const char *zh) {
         }]];
         [alert addAction:[UIAlertAction actionWithTitle:sl("Just View Log", "仅看日志")
                                                   style:UIAlertActionStyleCancel
-                                                handler:nil]];
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (s) [s setLogExpanded:YES animated:YES];
+        }]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
     }
@@ -323,9 +360,14 @@ static NSString *sl(const char *en, const char *zh) {
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:diag.summaryTitle
                                                                    message:diag.summaryDetail
                                                             preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:sl("View Log", "查看日志")
                                               style:UIAlertActionStyleDefault
-                                            handler:nil]];
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        __strong typeof(weakSelf) s = weakSelf;
+        if (s) [s setLogExpanded:YES animated:YES];
+    }]];
     [self presentViewController:alert animated:YES completion:nil];
 }
 

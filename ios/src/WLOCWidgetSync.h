@@ -6,9 +6,10 @@ NS_ASSUME_NONNULL_BEGIN
 @interface WLOCWidgetSync : NSObject
 
 + (void)updateWithSpoofing:(BOOL)isSpoofing
+                   drifted:(BOOL)isDrifted
                      title:(nullable NSString *)title
                    address:(nullable NSString *)address
-             displayCoord:(CLLocationCoordinate2D)displayCoord
+              displayCoord:(CLLocationCoordinate2D)displayCoord
                   wgsCoord:(CLLocationCoordinate2D)wgsCoord;
 
 @end

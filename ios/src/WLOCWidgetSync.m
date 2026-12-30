@@ -20,7 +20,7 @@ static NSURL * _Nullable wloc_widget_container_url(void) {
     return [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:kWLOCAppGroupID];
 }
 
-static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isSpoofing) {
+static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isSpoofing, BOOL isDrifted) {
     UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
     fmt.scale = base.scale;
     fmt.opaque = YES;
@@ -30,7 +30,9 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
         [base drawAtPoint:CGPointZero];
 
         UIColor *accent = isSpoofing
-            ? [UIColor colorWithRed:0.16 green:0.84 blue:0.48 alpha:1.0]
+            ? (isDrifted
+                ? [UIColor colorWithRed:1.00 green:0.62 blue:0.16 alpha:1.0]
+                : [UIColor colorWithRed:0.16 green:0.84 blue:0.48 alpha:1.0])
             : [UIColor colorWithRed:0.20 green:0.56 blue:1.00 alpha:1.0];
 
         /* Subtle halo */
@@ -55,6 +57,7 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
 @implementation WLOCWidgetSync
 
 + (void)updateWithSpoofing:(BOOL)isSpoofing
+                   drifted:(BOOL)isDrifted
                      title:(nullable NSString *)title
                    address:(nullable NSString *)address
               displayCoord:(CLLocationCoordinate2D)displayCoord
@@ -62,6 +65,7 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
     NSURL *container = wloc_widget_container_url();
     if (!container) return;
 
+    BOOL effectiveDrifted = (isSpoofing && isDrifted);
     NSString *safeTitle = title.length > 0 ? title : (isSpoofing ? @"Spoofed Location" : @"Real GPS");
     NSString *safeAddress = address.length > 0
         ? address
@@ -70,6 +74,7 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
 
     NSDictionary *payload = @{
         @"isSpoofing": @(isSpoofing),
+        @"isDrifted": @(effectiveDrifted),
         @"title": safeTitle,
         @"address": safeAddress,
         @"latitude": @(wgsCoord.latitude),
@@ -91,20 +96,32 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
     static double sLastSnapLat = 0.0;
     static double sLastSnapLon = 0.0;
     static BOOL sLastSnapSpoofing = NO;
+    static BOOL sLastSnapDrifted = NO;
     static BOOL sHasSnap = NO;
     static BOOL sSnapInFlight = NO;
 
     BOOL movedFar = !sHasSnap ||
         (fabs(displayCoord.latitude - sLastSnapLat) > 0.0005) ||
         (fabs(displayCoord.longitude - sLastSnapLon) > 0.0005) ||
-        (isSpoofing != sLastSnapSpoofing);
+        (isSpoofing != sLastSnapSpoofing) ||
+        (effectiveDrifted != sLastSnapDrifted);
     if (!movedFar || sSnapInFlight) return;
 
     sSnapInFlight = YES;
     sLastSnapLat = displayCoord.latitude;
     sLastSnapLon = displayCoord.longitude;
     sLastSnapSpoofing = isSpoofing;
+    sLastSnapDrifted = effectiveDrifted;
     sHasSnap = YES;
+
+    __block UIBackgroundTaskIdentifier bgTask = UIBackgroundTaskInvalid;
+    bgTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"wloc.widget.snapshot"
+                                                        expirationHandler:^{
+        if (bgTask != UIBackgroundTaskInvalid) {
+            [UIApplication.sharedApplication endBackgroundTask:bgTask];
+            bgTask = UIBackgroundTaskInvalid;
+        }
+    }];
 
     MKMapSnapshotOptions *opts = [MKMapSnapshotOptions new];
     opts.region = MKCoordinateRegionMakeWithDistance(displayCoord, 1600, 1600);
@@ -115,14 +132,19 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
     MKMapSnapshotter *snapshotter = [[MKMapSnapshotter alloc] initWithOptions:opts];
     [snapshotter startWithCompletionHandler:^(MKMapSnapshot *snapshot, NSError *error) {
         sSnapInFlight = NO;
-        if (error || !snapshot.image) return;
-        CGPoint pinPoint = [snapshot pointForCoordinate:displayCoord];
-        UIImage *finalImg = wloc_draw_pin_on_snapshot(snapshot.image, pinPoint, isSpoofing);
-        NSData *pngData = UIImagePNGRepresentation(finalImg);
-        if (pngData) {
-            NSURL *imgURL = [container URLByAppendingPathComponent:kWLOCMapImageFileName];
-            [pngData writeToURL:imgURL options:NSDataWritingAtomic error:nil];
-            wloc_reload_widget_timelines();
+        if (!error && snapshot.image) {
+            CGPoint pinPoint = [snapshot pointForCoordinate:displayCoord];
+            UIImage *finalImg = wloc_draw_pin_on_snapshot(snapshot.image, pinPoint, isSpoofing, effectiveDrifted);
+            NSData *pngData = UIImagePNGRepresentation(finalImg);
+            if (pngData) {
+                NSURL *imgURL = [container URLByAppendingPathComponent:kWLOCMapImageFileName];
+                [pngData writeToURL:imgURL options:NSDataWritingAtomic error:nil];
+                wloc_reload_widget_timelines();
+            }
+        }
+        if (bgTask != UIBackgroundTaskInvalid) {
+            [UIApplication.sharedApplication endBackgroundTask:bgTask];
+            bgTask = UIBackgroundTaskInvalid;
         }
     }];
 }

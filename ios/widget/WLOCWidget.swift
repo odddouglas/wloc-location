@@ -8,6 +8,7 @@ private let kMapImageFileName = "widget_map.png"
 
 struct WLOCWidgetState: Codable {
     var isSpoofing: Bool
+    var isDrifted: Bool?
     var title: String
     var address: String
     var latitude: Double
@@ -16,6 +17,7 @@ struct WLOCWidgetState: Codable {
 
     static let placeholder = WLOCWidgetState(
         isSpoofing: true,
+        isDrifted: false,
         title: "Target Location",
         address: "Open wloc to start spoofing",
         latitude: 22.544577,
@@ -68,13 +70,29 @@ struct WLOCWidgetProvider: TimelineProvider {
 
 private struct FallbackMapBackground: View {
     let isSpoofing: Bool
+    let isDrifted: Bool
+
+    private var gradientColors: [Color] {
+        if isSpoofing && isDrifted {
+            return [Color(red: 0.28, green: 0.16, blue: 0.04), Color(red: 0.14, green: 0.08, blue: 0.03)]
+        }
+        if isSpoofing {
+            return [Color(red: 0.05, green: 0.22, blue: 0.16), Color(red: 0.04, green: 0.12, blue: 0.10)]
+        }
+        return [Color(red: 0.06, green: 0.16, blue: 0.30), Color(red: 0.04, green: 0.09, blue: 0.18)]
+    }
+
+    private var dotColor: Color {
+        if isSpoofing && isDrifted {
+            return Color(red: 1.0, green: 0.62, blue: 0.16)
+        }
+        return isSpoofing ? Color(red: 0.16, green: 0.84, blue: 0.48) : Color(red: 0.20, green: 0.56, blue: 1.0)
+    }
 
     var body: some View {
         ZStack {
             LinearGradient(
-                gradient: Gradient(colors: isSpoofing
-                    ? [Color(red: 0.05, green: 0.22, blue: 0.16), Color(red: 0.04, green: 0.12, blue: 0.10)]
-                    : [Color(red: 0.06, green: 0.16, blue: 0.30), Color(red: 0.04, green: 0.09, blue: 0.18)]),
+                gradient: Gradient(colors: gradientColors),
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )
@@ -97,7 +115,7 @@ private struct FallbackMapBackground: View {
                 ctx.stroke(path, with: .color(gridColor), lineWidth: 1)
             }
             Circle()
-                .fill(isSpoofing ? Color(red: 0.16, green: 0.84, blue: 0.48) : Color(red: 0.20, green: 0.56, blue: 1.0))
+                .fill(dotColor)
                 .frame(width: 14, height: 14)
                 .overlay(Circle().stroke(Color.white, lineWidth: 2.5))
                 .shadow(color: .black.opacity(0.35), radius: 4, x: 0, y: 2)
@@ -110,14 +128,24 @@ struct WLOCWidgetEntryView: View {
     @Environment(\.widgetFamily) private var family
     let entry: WLOCWidgetEntry
 
+    private var isDriftedActive: Bool {
+        entry.state.isSpoofing && (entry.state.isDrifted ?? false)
+    }
+
     private var accentColor: Color {
-        entry.state.isSpoofing
+        if isDriftedActive {
+            return Color(red: 1.0, green: 0.62, blue: 0.16)
+        }
+        return entry.state.isSpoofing
             ? Color(red: 0.16, green: 0.84, blue: 0.48)
             : Color(red: 0.22, green: 0.58, blue: 1.0)
     }
 
     private var statusLabel: String {
-        entry.state.isSpoofing ? "Spoofing" : "Real GPS"
+        if isDriftedActive {
+            return "Drifted"
+        }
+        return entry.state.isSpoofing ? "Spoofing" : "Real GPS"
     }
 
     private var coordString: String {
@@ -135,7 +163,7 @@ struct WLOCWidgetEntryView: View {
                         .clipped()
                 }
             } else {
-                FallbackMapBackground(isSpoofing: entry.state.isSpoofing)
+                FallbackMapBackground(isSpoofing: entry.state.isSpoofing, isDrifted: isDriftedActive)
             }
 
             LinearGradient(

@@ -68,3 +68,62 @@ test("Stash response scripts return top-level response fields", async () => {
   assert.equal(payload.headers["Content-Type"], "application/octet-stream");
   assert.deepEqual(Array.from(payload.body), []);
 });
+
+async function executeSettings(script, url, store) {
+  let resolveDone;
+  const done = new Promise((resolve) => {
+    resolveDone = resolve;
+  });
+
+  const context = vm.createContext({
+    $rocket: true,
+    $argument: "",
+    $request: { url, method: "GET", headers: {} },
+    $persistentStore: {
+      read(key) {
+        return Object.hasOwn(store, key) ? store[key] : null;
+      },
+      write(val, key) {
+        store[key] = val;
+        return true;
+      },
+    },
+    $done(payload) {
+      resolveDone(payload);
+    },
+    console: { log() {} },
+    setTimeout,
+    clearTimeout,
+  });
+
+  vm.runInContext(script, context);
+  const out = await done;
+  return JSON.parse(out.response.body);
+}
+
+test("wloc-settings accepts 0,0 coordinates and rejects missing lon/lat", async () => {
+  const script = await readFile(path.resolve(workerDir, "../dist/wloc-settings.js"), "utf8");
+  const store = {};
+
+  const missing = await executeSettings(script, "https://gs-loc.apple.com/wloc-settings/save", store);
+  assert.equal(missing.success, false);
+
+  const savedZero = await executeSettings(
+    script,
+    "https://gs-loc.apple.com/wloc-settings/save?lon=0&lat=0&acc=15&randomRadius=0",
+    store
+  );
+  assert.equal(savedZero.success, true);
+  assert.equal(savedZero.longitude, 0);
+  assert.equal(savedZero.latitude, 0);
+
+  const queriedZero = await executeSettings(
+    script,
+    "https://gs-loc.apple.com/wloc-settings/save?action=query",
+    store
+  );
+  assert.equal(queriedZero.success, true);
+  assert.equal(queriedZero.longitude, 0);
+  assert.equal(queriedZero.latitude, 0);
+  assert.equal(queriedZero.accuracy, 15);
+});

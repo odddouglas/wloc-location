@@ -5,6 +5,11 @@ homepage: https://github.com/odddouglas/wloc-location
 icon: https://raw.githubusercontent.com/odddouglas/wloc-location/refs/heads/main/wloc.jpg
 category: Tools
 
+rules:
+  - DOMAIN-SUFFIX,gdmf.apple.com,REJECT
+  - DOMAIN-SUFFIX,gdmf-ados.apple.com,REJECT
+  - DOMAIN-SUFFIX,updates-http.cdn-apple.com,REJECT
+
 http:
   mitm:
     - "gs-loc.apple.com"

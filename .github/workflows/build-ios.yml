@@ -28,7 +28,7 @@ jobs:
           cache: npm
           cache-dependency-path: worker/package-lock.json
       - name: Run worker unit tests
-        run: cd worker && npm ci && node --test test/*.test.mjs
+        run: cd worker && npm ci && node --test test/*.test.mjs test/*.test.js
 
   build-ios:
     runs-on: macos-15-intel

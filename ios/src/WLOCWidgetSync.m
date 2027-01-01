@@ -1,12 +1,17 @@
 #import "WLOCWidgetSync.h"
 #import <MapKit/MapKit.h>
 #import <UIKit/UIKit.h>
+#include "localization.h"
 #include <math.h>
 #include <objc/message.h>
 
 static NSString *const kWLOCAppGroupID = @"group.com.odddouglas.wloc";
 static NSString *const kWLOCStateFileName = @"widget_state.json";
 static NSString *const kWLOCMapImageFileName = @"widget_map.png";
+
+static NSString *ws_loc(const char *en, const char *zh) {
+    return [NSString stringWithUTF8String:wloc_text(en, zh)];
+}
 
 static void wloc_reload_widget_timelines(void) {
     Class bridgeClass = NSClassFromString(@"WLOCWidgetBridge");
@@ -54,65 +59,30 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
     }];
 }
 
-@implementation WLOCWidgetSync
+typedef struct {
+    double lat;
+    double lon;
+    BOOL spoofing;
+    BOOL drifted;
+    BOOL valid;
+} WLOCSnapSpec;
 
-+ (void)updateWithSpoofing:(BOOL)isSpoofing
-                   drifted:(BOOL)isDrifted
-                     title:(nullable NSString *)title
-                   address:(nullable NSString *)address
-              displayCoord:(CLLocationCoordinate2D)displayCoord
-                  wgsCoord:(CLLocationCoordinate2D)wgsCoord {
-    NSURL *container = wloc_widget_container_url();
-    if (!container) return;
+static BOOL wloc_snap_spec_differs(WLOCSnapSpec a, WLOCSnapSpec b) {
+    if (!a.valid || !b.valid) return YES;
+    return (fabs(a.lat - b.lat) > 0.0005) ||
+           (fabs(a.lon - b.lon) > 0.0005) ||
+           (a.spoofing != b.spoofing) ||
+           (a.drifted != b.drifted);
+}
 
-    BOOL effectiveDrifted = (isSpoofing && isDrifted);
-    NSString *safeTitle = title.length > 0 ? title : (isSpoofing ? @"Spoofed Location" : @"Real GPS");
-    NSString *safeAddress = address.length > 0
-        ? address
-        : (isSpoofing ? [NSString stringWithFormat:@"%.4f, %.4f", wgsCoord.latitude, wgsCoord.longitude]
-                      : @"Pass-through · Real GPS");
+static WLOCSnapSpec sCompletedSnap;
+static WLOCSnapSpec sInFlightSnap;
+static WLOCSnapSpec sPendingSnap;
+static BOOL sSnapInFlight = NO;
 
-    NSDictionary *payload = @{
-        @"isSpoofing": @(isSpoofing),
-        @"isDrifted": @(effectiveDrifted),
-        @"title": safeTitle,
-        @"address": safeAddress,
-        @"latitude": @(wgsCoord.latitude),
-        @"longitude": @(wgsCoord.longitude),
-        @"updatedAt": @(NSDate.date.timeIntervalSince1970)
-    };
-    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
-    if (jsonData) {
-        NSURL *stateURL = [container URLByAppendingPathComponent:kWLOCStateFileName];
-        [jsonData writeToURL:stateURL options:NSDataWritingAtomic error:nil];
-    }
-    wloc_reload_widget_timelines();
-
-    if (!CLLocationCoordinate2DIsValid(displayCoord) ||
-        (fabs(displayCoord.latitude) < 1e-6 && fabs(displayCoord.longitude) < 1e-6)) {
-        return;
-    }
-
-    static double sLastSnapLat = 0.0;
-    static double sLastSnapLon = 0.0;
-    static BOOL sLastSnapSpoofing = NO;
-    static BOOL sLastSnapDrifted = NO;
-    static BOOL sHasSnap = NO;
-    static BOOL sSnapInFlight = NO;
-
-    BOOL movedFar = !sHasSnap ||
-        (fabs(displayCoord.latitude - sLastSnapLat) > 0.0005) ||
-        (fabs(displayCoord.longitude - sLastSnapLon) > 0.0005) ||
-        (isSpoofing != sLastSnapSpoofing) ||
-        (effectiveDrifted != sLastSnapDrifted);
-    if (!movedFar || sSnapInFlight) return;
-
+static void wloc_start_snapshot_on_main(WLOCSnapSpec spec, NSURL *container) {
     sSnapInFlight = YES;
-    sLastSnapLat = displayCoord.latitude;
-    sLastSnapLon = displayCoord.longitude;
-    sLastSnapSpoofing = isSpoofing;
-    sLastSnapDrifted = effectiveDrifted;
-    sHasSnap = YES;
+    sInFlightSnap = spec;
 
     __block UIBackgroundTaskIdentifier bgTask = UIBackgroundTaskInvalid;
     bgTask = [UIApplication.sharedApplication beginBackgroundTaskWithName:@"wloc.widget.snapshot"
@@ -123,6 +93,7 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
         }
     }];
 
+    CLLocationCoordinate2D displayCoord = CLLocationCoordinate2DMake(spec.lat, spec.lon);
     MKMapSnapshotOptions *opts = [MKMapSnapshotOptions new];
     opts.region = MKCoordinateRegionMakeWithDistance(displayCoord, 1600, 1600);
     opts.size = CGSizeMake(360, 180);
@@ -130,23 +101,107 @@ static UIImage *wloc_draw_pin_on_snapshot(UIImage *base, CGPoint point, BOOL isS
     opts.showsBuildings = YES;
 
     MKMapSnapshotter *snapshotter = [[MKMapSnapshotter alloc] initWithOptions:opts];
-    [snapshotter startWithCompletionHandler:^(MKMapSnapshot *snapshot, NSError *error) {
+    [snapshotter startWithQueue:dispatch_get_main_queue()
+              completionHandler:^(MKMapSnapshot *snapshot, NSError *error) {
         sSnapInFlight = NO;
+        sInFlightSnap.valid = NO;
         if (!error && snapshot.image) {
             CGPoint pinPoint = [snapshot pointForCoordinate:displayCoord];
-            UIImage *finalImg = wloc_draw_pin_on_snapshot(snapshot.image, pinPoint, isSpoofing, effectiveDrifted);
+            UIImage *finalImg = wloc_draw_pin_on_snapshot(snapshot.image, pinPoint, spec.spoofing, spec.drifted);
             NSData *pngData = UIImagePNGRepresentation(finalImg);
             if (pngData) {
                 NSURL *imgURL = [container URLByAppendingPathComponent:kWLOCMapImageFileName];
-                [pngData writeToURL:imgURL options:NSDataWritingAtomic error:nil];
-                wloc_reload_widget_timelines();
+                if ([pngData writeToURL:imgURL options:NSDataWritingAtomic error:nil]) {
+                    sCompletedSnap = spec;
+                    wloc_reload_widget_timelines();
+                }
             }
         }
         if (bgTask != UIBackgroundTaskInvalid) {
             [UIApplication.sharedApplication endBackgroundTask:bgTask];
             bgTask = UIBackgroundTaskInvalid;
         }
+        if (sPendingSnap.valid) {
+            WLOCSnapSpec nextSpec = sPendingSnap;
+            sPendingSnap.valid = NO;
+            if (wloc_snap_spec_differs(nextSpec, sCompletedSnap)) {
+                wloc_start_snapshot_on_main(nextSpec, container);
+            }
+        }
     }];
+}
+
+@implementation WLOCWidgetSync
+
++ (void)updateWithSpoofing:(BOOL)isSpoofing
+                   drifted:(BOOL)isDrifted
+                     title:(nullable NSString *)title
+                   address:(nullable NSString *)address
+              displayCoord:(CLLocationCoordinate2D)displayCoord
+                  wgsCoord:(CLLocationCoordinate2D)wgsCoord {
+    NSString *titleCopy = [title copy];
+    NSString *addressCopy = [address copy];
+    dispatch_block_t work = ^{
+        NSURL *container = wloc_widget_container_url();
+        if (!container) return;
+
+        BOOL effectiveDrifted = (isSpoofing && isDrifted);
+        NSString *safeTitle = titleCopy.length > 0
+            ? titleCopy
+            : (isSpoofing ? ws_loc("Spoofed Location", "虚拟定位") : ws_loc("Real GPS", "真实位置"));
+        NSString *safeAddress = addressCopy.length > 0
+            ? addressCopy
+            : (isSpoofing ? [NSString stringWithFormat:@"%.4f, %.4f", wgsCoord.latitude, wgsCoord.longitude]
+                          : ws_loc("Pass-through · Real GPS", "透传模式 · 真实定位"));
+
+        NSDictionary *payload = @{
+            @"isSpoofing": @(isSpoofing),
+            @"isDrifted": @(effectiveDrifted),
+            @"title": safeTitle,
+            @"address": safeAddress,
+            @"latitude": @(wgsCoord.latitude),
+            @"longitude": @(wgsCoord.longitude),
+            @"updatedAt": @(NSDate.date.timeIntervalSince1970)
+        };
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+        if (jsonData) {
+            NSURL *stateURL = [container URLByAppendingPathComponent:kWLOCStateFileName];
+            [jsonData writeToURL:stateURL options:NSDataWritingAtomic error:nil];
+        }
+        wloc_reload_widget_timelines();
+
+        if (!CLLocationCoordinate2DIsValid(displayCoord) ||
+            (fabs(displayCoord.latitude) < 1e-6 && fabs(displayCoord.longitude) < 1e-6)) {
+            return;
+        }
+
+        WLOCSnapSpec desired = {
+            .lat = displayCoord.latitude,
+            .lon = displayCoord.longitude,
+            .spoofing = isSpoofing,
+            .drifted = effectiveDrifted,
+            .valid = YES
+        };
+
+        if (sSnapInFlight) {
+            if (wloc_snap_spec_differs(desired, sInFlightSnap)) {
+                sPendingSnap = desired;
+            }
+            return;
+        }
+
+        if (!wloc_snap_spec_differs(desired, sCompletedSnap)) {
+            return;
+        }
+
+        wloc_start_snapshot_on_main(desired, container);
+    };
+
+    if (NSThread.isMainThread) {
+        work();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), work);
+    }
 }
 
 @end

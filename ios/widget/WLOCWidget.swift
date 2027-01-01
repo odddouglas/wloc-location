@@ -6,6 +6,16 @@ private let kAppGroupID = "group.com.odddouglas.wloc"
 private let kStateFileName = "widget_state.json"
 private let kMapImageFileName = "widget_map.png"
 
+private func wlocWidgetIsChinese() -> Bool {
+    guard let lang = Locale.preferredLanguages.first else { return false }
+    let lower = lang.lowercased()
+    return lower.hasPrefix("zh-hans") || lower == "zh-cn" || lower == "zh-sg"
+}
+
+private func wlocWidgetText(_ en: String, _ zh: String) -> String {
+    return wlocWidgetIsChinese() ? zh : en
+}
+
 struct WLOCWidgetState: Codable {
     var isSpoofing: Bool
     var isDrifted: Bool?
@@ -15,15 +25,17 @@ struct WLOCWidgetState: Codable {
     var longitude: Double
     var updatedAt: TimeInterval
 
-    static let placeholder = WLOCWidgetState(
-        isSpoofing: true,
-        isDrifted: false,
-        title: "Target Location",
-        address: "Open wloc to start spoofing",
-        latitude: 22.544577,
-        longitude: 113.941140,
-        updatedAt: 0
-    )
+    static var placeholder: WLOCWidgetState {
+        WLOCWidgetState(
+            isSpoofing: true,
+            isDrifted: false,
+            title: wlocWidgetText("Target Location", "目标位置"),
+            address: wlocWidgetText("Open wloc to start spoofing", "打开 wloc 开始虚拟定位"),
+            latitude: 22.544577,
+            longitude: 113.941140,
+            updatedAt: 0
+        )
+    }
 }
 
 struct WLOCWidgetEntry: TimelineEntry {
@@ -143,9 +155,11 @@ struct WLOCWidgetEntryView: View {
 
     private var statusLabel: String {
         if isDriftedActive {
-            return "Drifted"
+            return wlocWidgetText("Drifted", "已漂移")
         }
-        return entry.state.isSpoofing ? "Spoofing" : "Real GPS"
+        return entry.state.isSpoofing
+            ? wlocWidgetText("Spoofing", "已生效")
+            : wlocWidgetText("Real GPS", "真实定位")
     }
 
     private var coordString: String {
@@ -244,8 +258,9 @@ struct WLOCWidget: Widget {
         StaticConfiguration(kind: kind, provider: WLOCWidgetProvider()) { entry in
             WLOCWidgetEntryView(entry: entry)
         }
-        .configurationDisplayName("wloc Location")
-        .description("Shows a map thumbnail and whether GPS is spoofing or real.")
+        .configurationDisplayName(wlocWidgetText("wloc Location", "wloc 定位状态"))
+        .description(wlocWidgetText("Shows a map thumbnail and whether GPS is spoofing or real.",
+                                    "显示地图缩略图与当前定位状态（已生效 / 已漂移 / 真实定位）。"))
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }

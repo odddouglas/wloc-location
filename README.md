@@ -6,19 +6,20 @@
 
 修改 Apple 网络定位服务 (WiFi/基站) 返回的坐标，实现 iOS 网络定位虚拟定位。打开在线选点页面选位置即可生效，无需手动填经纬度。
 
-> ✅ **2026-12-29 新增：`wloc` 原生巨魔伴侣 App（已实机验证 iPhone 13 mini / iOS 16.6.1）**
+> ✅ **`wloc` 原生巨魔伴侣 App（v1.8.2 · 已实机验证 iPhone 13 mini / iOS 16.6.1）**
 >
-> 本仓库现已在 [`ios/`](ios/) 下重构出原生 TrollStore 伴侣 App **`wloc`**，与 **Shadowrocket（小火箭）** 配合使用（无需重写 VPN/MITM，永久免签）：
+> 本仓库在 [`ios/`](ios/) 下提供原生 TrollStore 伴侣 App **`wloc`**（含 WidgetKit 桌面小组件），与 **Shadowrocket（小火箭）** 配合使用（无需重写 VPN/MITM，永久免签）：
 >
 > - **实机验证通过（iPhone 13 mini · iOS 16.6.1 · TrollStore）**：`trustd` 路径/存储权限正常、helper `uid=0`、`Live DB open(O_RDWR): OK`、`journal_mode=delete`、`content=131; schema=3`、`Target rule: present`。
-> - **核心功能（复刻 `iReloc` 全屏毛玻璃卡片交互，底层对接小火箭 WLOC）**：
->   - **全屏地图首页**：Apple 标准/卫星/混合 + OSM/Esri 纯 WGS-84 全球图层切换；大陆点选自动 GCJ-02 ↔ WGS-84 双向纠偏（港澳台与海外零偏移）；自定义蓝色圆形标记点与 `CLGeocoder` 反向地址解析；距真实位置测距（>15 km 橙色提醒）。
->   - **顶部悬浮组件**：毛玻璃搜索栏（地名联想下拉、粘贴苹果/高德/百度/Google 地图链接及短链展开、手动输入坐标）、左上实时连接状态胶囊（`已生效` / `就绪` / `未连接`）、右上 3 键悬浮工具条（设置 / 图层 / 定位）。
->   - **底部悬浮卡片**：`定位 / 收藏 / 配置` 三段切换；「定位」页含信息胶囊（精度/扰动弹窗、点击复制坐标）、大胶囊主按钮及生效后的 `停止并恢复` + `小窗刷新`；「配置」页收拢为简洁两栏——**`① trustd 证书规则`（自动体检状态 + 一键移除并弹窗重启/关机）** 与 **`② 小火箭桥接`（一键 4 步小窗指引 + 切回自动重检并收起小窗切回定位页）**。
->   - **完整日志与高级设置弹窗**：提供原始 root helper 日志、恢复原始规则、大陆地图纠偏开关与写入/清除后自动弹小窗开关。
-> - **配套模块（已合并）**：[`modules/wloc.module`](modules/wloc.module) 已内置 3 条防热更规则（`gdmf.apple.com`、`gdmf-ados.apple.com`、`updates-http.cdn-apple.com` → `REJECT`），小火箭只需订阅这一个模块即可。
-> - **免 Mac 自动打包**：推送代码到 GitHub 后，[`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) 会在 Ubuntu 24.04 上自动跑单元测试、交叉编译、`ldid` 签名（含 XML + DER entitlements），并在 Actions **Artifacts** 中产出 `wloc-v*.ipa` 与 `SHA256SUMS`。
-> - **使用步骤**：① 用 TrollStore 安装 `wloc.ipa` → ② 在「配置」页移除 `trustd` 规则并**完整重启手机** → ③ 小火箭订阅 `wloc.module`（已含防热更规则）→ ④ 开启 MITM 并信任小火箭 CA → ⑤ 回 `wloc` 选点生效。
+> - **核心功能（全屏毛玻璃卡片交互，底层对接小火箭 WLOC）**：
+>   - **全屏地图首页**：Apple 标准/卫星/混合 + OSM/Esri 纯 WGS-84 全球图层切换；大陆点选自动 GCJ-02 ↔ WGS-84 双向纠偏（港澳台与海外零偏移）；蓝色选点/绿色已生效双标记点（点击绿色标记点自动聚焦当前生效位置）与 `CLGeocoder` 反向地址解析；实时锁定/漂移检测与 2.5s 自动复检。
+>   - **顶部悬浮组件**：毛玻璃搜索栏（地名联想下拉、粘贴苹果/高德/百度/Google 地图链接及短链展开、手动输入坐标）、左上实时连接与漂移状态胶囊（`已锁定` / `已漂移` / `就绪` / `VPN 断开` / `待移除规则` / `待重启生效`，支持一键连接小火箭或打开配置页）、右上 3 键悬浮工具条（配置与诊断 / 图层 / 定位）。
+>   - **底部可折叠悬浮卡片（`定位 / 收藏` 2-Tab）**：「定位」页含精度/扰动胶囊、点击复制坐标、统一主按钮（开始定位 / 更新定位 / 刷新定位 / 一键连 VPN）及生效后的「停止并恢复」；「收藏」页支持点击定位并同步恢复保存的精度/扰动、长按重命名收藏、左右滑快速收藏/取消收藏、左滑删除与分类清空。
+>   - **配置与诊断页（右上角齿轮 / 左上状态胶囊进入）**：提供 **`① trustd 证书锁定规则`**（自动体检 + 一键备份移除/恢复 + 弹窗重启/关机 + 可折叠原始日志）、**`② 小火箭联动配置`**（4 步 PiP 画中画实时指引）、**`③ 偏好设置`**（大陆地图自动纠偏开关、写入/清除后自动弹小窗开关），以及底部 **`一键恢复原厂配置（PiP 指引）`**。
+>   - **原生 WidgetKit 桌面小组件**：支持小号/中号地图缩略图卡片，三态显示（`已生效` / `已漂移` / `真实定位`，自动跟随系统简中/英文），写入或刷新后通过 App Group 后台同步更新。
+> - **配套模块（已内置防热更规则）**：[`modules/wloc.module`](modules/wloc.module)（Shadowrocket）、`wloc.sgmodule`（Surge）、`wloc.lpx`（Loon）、`wloc.stoverride`（Stash）均已内置 3 条防热更规则（`gdmf.apple.com`、`gdmf-ados.apple.com`、`updates-http.cdn-apple.com` → `REJECT`）。
+> - **免 Mac 自动打包**：推送代码到 GitHub 后，[`.github/workflows/build-ios.yml`](.github/workflows/build-ios.yml) 会在 `macos-15-intel` 上自动跑单元测试、编译主 App / Root Helper / WidgetKit 扩展、`ldid` 签名（含 XML + DER entitlements），并在 Actions **Artifacts** 中产出 `wloc-v*.ipa` 与 `SHA256SUMS`。
+> - **使用步骤**：① 用 TrollStore 安装 `wloc.ipa` → ② 点右上角齿轮进入「配置与诊断」移除 `trustd` 规则并**完整重启手机** → ③ 小火箭订阅 `wloc.module`（已含防热更规则）→ ④ 开启 MITM 并信任小火箭 CA → ⑤ 回 `wloc` 选点生效。
 
 > ⚠️ **2026-11-04 更新：iOS 26 上也开始出现同样的情况，iOS 18 上也有反馈。**
 >

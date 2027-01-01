@@ -64,7 +64,7 @@ static NSString *wloc_helper_version(void) {
             return info[@"CFBundleShortVersionString"];
         }
     }
-    return @"1.5.0";
+    return @"1.8.2";
 }
 
 int main(int argc, char *argv[]) {

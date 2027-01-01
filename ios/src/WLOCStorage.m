@@ -4,6 +4,7 @@
 #include <time.h>
 
 static NSString *const kFavoritesKey = @"wloc_favorites_v1";
+NSNotificationName const WLOCPreferencesDidChangeNotification = @"WLOCPreferencesDidChangeNotification";
 static NSString *const kRecentsKey = @"wloc_recents_v1";
 static NSString *const kHasConnectedBridgeOnceKey = @"wloc_has_connected_bridge_once";
 static NSString *const kAutoConvertKey = @"wloc_auto_convert_china_map_tap";

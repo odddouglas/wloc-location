@@ -2,6 +2,8 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
+extern NSNotificationName const WLOCPreferencesDidChangeNotification;
+
 @interface WLOCFavorite : NSObject
 @property(nonatomic, copy) NSString *identifier;
 @property(nonatomic, copy) NSString *name;

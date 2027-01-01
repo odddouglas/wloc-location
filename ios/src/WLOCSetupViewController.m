@@ -108,7 +108,7 @@ static NSString *sl(const char *en, const char *zh) {
                                   action:@selector(checkRules)];
     UIButton *moreBtn = [self tintedBtn:sl("More…", "更多操作…")
                                   color:UIColor.systemGrayColor
-                                 action:@selector(showMoreRuleActions)];
+                                 action:@selector(showMoreRuleActions:)];
 
     UIStackView *secondaryRuleRow = [[UIStackView alloc] initWithArrangedSubviews:@[checkBtn, moreBtn]];
     secondaryRuleRow.axis = UILayoutConstraintAxisHorizontal;
@@ -202,7 +202,21 @@ static NSString *sl(const char *en, const char *zh) {
     UIView *rocketCard = [self makeCard:sl("2. Shadowrocket Pairing", "2. 小火箭联动配置")
                                   views:@[setupPipBtn, self.bridgeStatusLabel, utilRow]];
 
-    /* 3. Setup checklist card (updated to merged wloc.module & real Shadowrocket path) */
+    /* 3. Preferences card */
+    UIView *chinaRow = [self makeToggleRowWithTitle:sl("China Map Auto-Convert (GCJ-02)", "大陆地图坐标自动纠偏")
+                                           subtitle:sl("Convert Apple Maps taps in mainland China to WGS-84 (HK/MO/TW & overseas unaffected).",
+                                                       "在苹果地图点选中国大陆坐标时自动纠偏为 WGS-84（港澳台与海外零偏移）。")
+                                          initialOn:WLOCStorage.shared.autoConvertChinaMapTap
+                                             action:@selector(autoConvertSwitchChanged:)];
+    UIView *pipRow = [self makeToggleRowWithTitle:sl("Auto PiP Guide on Apply/Restore", "写入/清除后自动弹小窗")
+                                         subtitle:sl("Automatically launch the Location Services refresh PiP guide after saving or clearing.",
+                                                     "写入新坐标或恢复真实定位后自动启动定位服务刷新小窗指引。")
+                                        initialOn:WLOCStorage.shared.autoShowPiPOnApply
+                                           action:@selector(autoPiPSwitchChanged:)];
+    UIView *prefsCard = [self makeCard:sl("3. Preferences", "3. 偏好设置")
+                                 views:@[chinaRow, pipRow]];
+
+    /* 4. Setup checklist card (updated to merged wloc.module & real Shadowrocket path) */
     UILabel *checklist = [UILabel new];
     checklist.font = [UIFont systemFontOfSize:13];
     checklist.textColor = UIColor.secondaryLabelColor;
@@ -233,7 +247,7 @@ static NSString *sl(const char *en, const char *zh) {
     UIView *restoreCard = [self makeCard:sl("Restore to Stock (Keep wloc)", "恢复原厂配置（保留 wloc）")
                                    views:@[restoreDesc, fullRestoreBtn]];
 
-    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[trustdCard, rocketCard, guideCard, restoreCard]];
+    UIStackView *content = [[UIStackView alloc] initWithArrangedSubviews:@[trustdCard, rocketCard, prefsCard, guideCard, restoreCard]];
     content.axis = UILayoutConstraintAxisVertical;
     content.spacing = 12;
     content.translatesAutoresizingMaskIntoConstraints = NO;
@@ -252,6 +266,48 @@ static NSString *sl(const char *en, const char *zh) {
         [content.trailingAnchor constraintEqualToAnchor:scroll.contentLayoutGuide.trailingAnchor constant:-12],
         [content.widthAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.widthAnchor constant:-24]
     ]];
+}
+
+- (UIView *)makeToggleRowWithTitle:(NSString *)title
+                          subtitle:(NSString *)subtitle
+                         initialOn:(BOOL)initialOn
+                            action:(SEL)action {
+    UILabel *titleLabel = [UILabel new];
+    titleLabel.text = title;
+    titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    titleLabel.textColor = UIColor.labelColor;
+    titleLabel.numberOfLines = 0;
+
+    UILabel *subLabel = [UILabel new];
+    subLabel.text = subtitle;
+    subLabel.font = [UIFont systemFontOfSize:12];
+    subLabel.textColor = UIColor.secondaryLabelColor;
+    subLabel.numberOfLines = 0;
+
+    UIStackView *textCol = [[UIStackView alloc] initWithArrangedSubviews:@[titleLabel, subLabel]];
+    textCol.axis = UILayoutConstraintAxisVertical;
+    textCol.spacing = 2;
+
+    UISwitch *toggle = [UISwitch new];
+    toggle.on = initialOn;
+    [toggle addTarget:self action:action forControlEvents:UIControlEventValueChanged];
+    [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[textCol, toggle]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 12;
+    return row;
+}
+
+- (void)autoConvertSwitchChanged:(UISwitch *)sender {
+    WLOCStorage.shared.autoConvertChinaMapTap = sender.isOn;
+    [NSNotificationCenter.defaultCenter postNotificationName:WLOCPreferencesDidChangeNotification object:self];
+}
+
+- (void)autoPiPSwitchChanged:(UISwitch *)sender {
+    WLOCStorage.shared.autoShowPiPOnApply = sender.isOn;
 }
 
 - (void)showAlert:(NSString *)title message:(NSString *)message {
@@ -471,7 +527,7 @@ static NSString *sl(const char *en, const char *zh) {
     [self runRulesCommand:@"check" presentDecision:YES];
 }
 
-- (void)showMoreRuleActions {
+- (void)showMoreRuleActions:(id)sender {
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:sl("Rule Actions", "规则更多操作")
                                                                    message:nil
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
@@ -493,6 +549,13 @@ static NSString *sl(const char *en, const char *zh) {
     [sheet addAction:[UIAlertAction actionWithTitle:sl("Cancel", "取消")
                                               style:UIAlertActionStyleCancel
                                             handler:nil]];
+    if (sheet.popoverPresentationController) {
+        UIView *anchor = [sender isKindOfClass:UIView.class] ? (UIView *)sender : self.view;
+        sheet.popoverPresentationController.sourceView = anchor;
+        sheet.popoverPresentationController.sourceRect = (anchor == self.view)
+            ? CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1, 1)
+            : anchor.bounds;
+    }
     [self presentViewController:sheet animated:YES completion:nil];
 }
 

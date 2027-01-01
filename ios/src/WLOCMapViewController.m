@@ -236,6 +236,10 @@ static BOOL wloc_contains_cjk(NSString *text) {
                                            selector:@selector(handleRuleDiagnosisNotification:)
                                                name:WLOCRuleDiagnosisDidChangeNotification
                                              object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handlePreferencesChanged)
+                                               name:WLOCPreferencesDidChangeNotification
+                                             object:nil];
 
     self.searchCompleter = [MKLocalSearchCompleter new];
     self.searchCompleter.delegate = self;
@@ -335,8 +339,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
         if (self.pinAnnotation) {
             self.pinAnnotation.coordinate = display;
         }
-        MKCoordinateRegion region = MKCoordinateRegionMakeWithDistance(display, self.mapView.region.span.latitudeDelta > 0 ? self.mapView.region.span.latitudeDelta * 111000.0 : 2500.0, 2500.0);
-        if (region.span.latitudeDelta > 0 && region.span.latitudeDelta < 180) {
+        if (CLLocationCoordinate2DIsValid(display)) {
             [self.mapView setCenterCoordinate:display animated:NO];
         }
     }
@@ -480,7 +483,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [self.view addSubview:barContainer];
 
     UIButton *gearBtn = [self toolbarIconButton:@"gearshape" action:@selector(openSetupSheet)];
-    UIButton *layerBtn = [self toolbarIconButton:@"square.3.layers.3d" action:@selector(showLayerPicker)];
+    UIButton *layerBtn = [self toolbarIconButton:@"square.3.layers.3d" action:@selector(showLayerPicker:)];
     UIButton *locBtn = [self toolbarIconButton:@"location.fill" action:@selector(locateMe)];
 
     UIView *sep1 = [self hairlineView];
@@ -790,7 +793,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [self.favClearButton setTitle:ml("Clear All", "清空") forState:UIControlStateNormal];
     self.favClearButton.tintColor = UIColor.systemRedColor;
     self.favClearButton.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
-    [self.favClearButton addTarget:self action:@selector(clearAllFavorites) forControlEvents:UIControlEventTouchUpInside];
+    [self.favClearButton addTarget:self action:@selector(clearAllFavorites:) forControlEvents:UIControlEventTouchUpInside];
 
     UIStackView *head = [[UIStackView alloc] initWithArrangedSubviews:@[self.favCountLabel, self.favClearButton]];
     head.axis = UILayoutConstraintAxisHorizontal;
@@ -912,6 +915,21 @@ static BOOL wloc_contains_cjk(NSString *text) {
     if ([diag isKindOfClass:WLOCRuleDiagnosis.class]) {
         [self applyRuleDiagnosis:diag];
     }
+}
+
+- (void)handlePreferencesChanged {
+    if (self.hasSelection && self.pinAnnotation) {
+        CLLocationCoordinate2D display = [self displayCoordinateForWGS:self.selectedWGS];
+        self.pinAnnotation.coordinate = display;
+        if (CLLocationCoordinate2DIsValid(display)) {
+            [self.mapView setCenterCoordinate:display animated:NO];
+        }
+    }
+    if (self.activePinAnnotation && WLOCBridgeClient.shared.lastActive) {
+        WLOCActiveLocation *act = WLOCBridgeClient.shared.lastActive;
+        self.activePinAnnotation.coordinate = [self displayCoordinateForWGS:CLLocationCoordinate2DMake(act.latitude, act.longitude)];
+    }
+    [self syncWidgetSnapshot];
 }
 
 - (void)applyTrustdCheckingState {
@@ -1092,7 +1110,10 @@ static BOOL wloc_contains_cjk(NSString *text) {
         if (self.realUserLocation && self.hasSelection) {
             CLLocation *target = [[CLLocation alloc] initWithLatitude:self.selectedWGS.latitude longitude:self.selectedWGS.longitude];
             CLLocationDistance km = [self.realUserLocation distanceFromLocation:target] / 1000.0;
-            self.eyebrowLabel.text = [NSString stringWithFormat:ml("%@ · %.1f km away", "%@ · 距真实 %.1f km"), prefix, km];
+            NSString *distFmt = active
+                ? ml("%@ · %.1f km from current", "%@ · 距当前定位 %.1f km")
+                : ml("%@ · %.1f km away", "%@ · 距真实 %.1f km");
+            self.eyebrowLabel.text = [NSString stringWithFormat:distFmt, prefix, km];
             self.eyebrowLabel.textColor = (km > 15.0) ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor;
         } else {
             self.eyebrowLabel.text = prefix;
@@ -1169,7 +1190,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     self.favoriteItems = WLOCStorage.shared.favorites;
     self.recentItems = WLOCStorage.shared.recents;
     self.favCountLabel.text = [NSString stringWithFormat:ml("Saved Spots (%lu)", "收藏位置 (%lu)"), (unsigned long)self.favoriteItems.count];
-    self.favClearButton.enabled = (self.favoriteItems.count > 0);
+    self.favClearButton.enabled = (self.favoriteItems.count > 0 || self.recentItems.count > 0);
     [self.favoritesTable reloadData];
 }
 
@@ -1643,7 +1664,7 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [self showToast:[NSString stringWithFormat:ml("Copied: %@", "已复制：%@"), s]];
 }
 
-- (void)showLayerPicker {
+- (void)showLayerPicker:(id)sender {
     NSArray<NSString *> *names = @[
         ml("Apple Standard", "苹果标准地图"),
         ml("Apple Satellite", "苹果卫星图"),
@@ -1663,6 +1684,13 @@ static BOOL wloc_contains_cjk(NSString *text) {
         }]];
     }
     [sheet addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        UIView *anchor = [sender isKindOfClass:UIView.class] ? (UIView *)sender : self.view;
+        sheet.popoverPresentationController.sourceView = anchor;
+        sheet.popoverPresentationController.sourceRect = (anchor == self.view)
+            ? CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1, 1)
+            : anchor.bounds;
+    }
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -1882,18 +1910,63 @@ static BOOL wloc_contains_cjk(NSString *text) {
     [WLOCPiPGuideManager openLocationServicesSettings];
 }
 
-- (void)clearAllFavorites {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:ml("Clear All Favorites?", "清空全部收藏？")
+- (void)clearAllFavorites:(id)sender {
+    BOOL hasFavs = self.favoriteItems.count > 0;
+    BOOL hasRecents = self.recentItems.count > 0;
+    if (!hasFavs && !hasRecents) return;
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:ml("Clear Saved Locations", "清理已保存位置")
                                                                    message:nil
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:ml("Clear All", "清空") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        (void)action;
-        [WLOCStorage.shared clearFavorites];
-        [self updateFavoriteItems];
-        [self updateLocatePane];
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    if (hasFavs) {
+        [sheet addAction:[UIAlertAction actionWithTitle:ml("Clear Favorites", "清空收藏")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [WLOCStorage.shared clearFavorites];
+            [s updateFavoriteItems];
+            [s updateLocatePane];
+            [s showToast:ml("Favorites cleared", "已清空收藏")];
+        }]];
+    }
+    if (hasRecents) {
+        [sheet addAction:[UIAlertAction actionWithTitle:ml("Clear Recent History", "清空最近使用")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [WLOCStorage.shared clearRecents];
+            [s updateFavoriteItems];
+            [s showToast:ml("Recent history cleared", "已清空最近使用")];
+        }]];
+    }
+    if (hasFavs && hasRecents) {
+        [sheet addAction:[UIAlertAction actionWithTitle:ml("Clear Both", "全部清空")
+                                                  style:UIAlertActionStyleDestructive
+                                                handler:^(UIAlertAction *action) {
+            (void)action;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) return;
+            [WLOCStorage.shared clearFavorites];
+            [WLOCStorage.shared clearRecents];
+            [s updateFavoriteItems];
+            [s updateLocatePane];
+            [s showToast:ml("All cleared", "已全部清空")];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:ml("Cancel", "取消") style:UIAlertActionStyleCancel handler:nil]];
+    if (sheet.popoverPresentationController) {
+        UIView *anchor = [sender isKindOfClass:UIView.class] ? (UIView *)sender : self.view;
+        sheet.popoverPresentationController.sourceView = anchor;
+        sheet.popoverPresentationController.sourceRect = (anchor == self.view)
+            ? CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1, 1)
+            : anchor.bounds;
+    }
+    [self presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)showAlert:(NSString *)title message:(NSString *)message {
@@ -2120,7 +2193,8 @@ static BOOL wloc_contains_cjk(NSString *text) {
     NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
                                                        cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                    timeoutInterval:6.0];
-    [req setValue:@"wloc/1.5.3 (iOS)" forHTTPHeaderField:@"User-Agent"];
+    NSString *appVersion = NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"] ?: @"1.8.2";
+    [req setValue:[NSString stringWithFormat:@"wloc/%@ (iOS)", appVersion] forHTTPHeaderField:@"User-Agent"];
 
     __weak typeof(self) weakSelf = self;
     NSURLSessionDataTask *task = [NSURLSession.sharedSession dataTaskWithRequest:req
@@ -2366,7 +2440,8 @@ static BOOL wloc_contains_cjk(NSString *text) {
     return cell;
 }
 
-- (nullable UISwipeActionsConfiguration *)swipeToggleFavoriteConfigForFavoritesTableAtIndexPath:(NSIndexPath *)indexPath {
+- (nullable UISwipeActionsConfiguration *)swipeActionsForFavoritesTableAtIndexPath:(NSIndexPath *)indexPath
+                                                                     includeDelete:(BOOL)includeDelete {
     BOOL isRecent = (indexPath.section == 1);
     if (!isRecent && self.favoriteItems.count == 0) return nil;
     if (isRecent && self.recentItems.count == 0) return nil;
@@ -2407,7 +2482,34 @@ static BOOL wloc_contains_cjk(NSString *text) {
     toggleAction.backgroundColor = bgColor;
     toggleAction.image = [UIImage systemImageNamed:symbol];
 
-    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:@[toggleAction]];
+    NSMutableArray<UIContextualAction *> *actions = [NSMutableArray arrayWithObject:toggleAction];
+    if (includeDelete) {
+        UIContextualAction *deleteAction = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive
+                                                                                   title:ml("Delete", "删除")
+                                                                                 handler:^(UIContextualAction *action, UIView *sourceView, void (^completionHandler)(BOOL)) {
+            (void)action;
+            (void)sourceView;
+            __strong typeof(weakSelf) s = weakSelf;
+            if (!s) {
+                completionHandler(NO);
+                return;
+            }
+            wloc_impact_light();
+            if (isRecent) {
+                [WLOCStorage.shared deleteRecentAtIndex:rowIndex];
+            } else {
+                [WLOCStorage.shared deleteFavoriteAtIndex:rowIndex];
+            }
+            [s updateFavoriteItems];
+            [s updateLocatePane];
+            [s showToast:ml("Deleted", "已删除")];
+            completionHandler(YES);
+        }];
+        deleteAction.image = [UIImage systemImageNamed:@"trash"];
+        [actions addObject:deleteAction];
+    }
+
+    UISwipeActionsConfiguration *cfg = [UISwipeActionsConfiguration configurationWithActions:actions];
     cfg.performsFirstActionWithFullSwipe = YES;
     return cfg;
 }
@@ -2415,13 +2517,13 @@ static BOOL wloc_contains_cjk(NSString *text) {
 - (nullable UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
 leadingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView != self.favoritesTable) return nil;
-    return [self swipeToggleFavoriteConfigForFavoritesTableAtIndexPath:indexPath];
+    return [self swipeActionsForFavoritesTableAtIndexPath:indexPath includeDelete:NO];
 }
 
 - (nullable UISwipeActionsConfiguration *)tableView:(UITableView *)tableView
 trailingSwipeActionsConfigurationForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView != self.favoritesTable) return nil;
-    return [self swipeToggleFavoriteConfigForFavoritesTableAtIndexPath:indexPath];
+    return [self swipeActionsForFavoritesTableAtIndexPath:indexPath includeDelete:YES];
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -2462,6 +2564,9 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
     if ((NSUInteger)indexPath.row >= source.count) return;
     WLOCFavorite *fav = source[(NSUInteger)indexPath.row];
     self.userDidManuallySelect = YES;
+    WLOCStorage.shared.lastAccuracy = fav.accuracy;
+    WLOCStorage.shared.lastRandomRadius = fav.randomRadius;
+    [self updateParamsPill];
     [self selectCoordinate:CLLocationCoordinate2DMake(fav.latitude, fav.longitude) name:fav.name address:nil];
     self.modeSegment.selectedSegmentIndex = 0;
     [self modeSegmentChanged];
